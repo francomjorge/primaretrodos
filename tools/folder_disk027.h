@@ -3,6 +3,7 @@
 // Exact 8.3 names only; reject a tree that cannot be represented losslessly.
 #include <dirent.h>
 #include <ctype.h>
+#include <errno.h>
 #include <sys/stat.h>
 class FolderDisk final : public Faux86::DiskInterface {
  static constexpr uint32_t sectorSize=512,spc=4,part=63,fatSectors=64,rootSectors=32;
@@ -34,7 +35,7 @@ class FolderDisk final : public Faux86::DiskInterface {
  unsigned overlayUsed=0;
  bool overlayFailed=false;
  char launch[13]={};
- bool carmen=false;
+ bool carmen=false,pad=false,configured=false;
  uint16_t choices[maxNodes]={};
  unsigned choiceCount=0;
  int autoChoice=-1;
@@ -135,6 +136,57 @@ class FolderDisk final : public Faux86::DiskInterface {
    if(autoChoice>=0)filename(nodes[choices[autoChoice]],launch);
    Serial.printf("SC032 DOS launch=%s candidates=%u eligible=%u\n",launch[0]?launch:"CHOOSER",choiceCount,eligible);
  }
+ // PRISMA.TXT is appliance metadata, not a guest command script.
+ // Only an exact path to an existing candidate and a control profile.
+ bool applyProfile(const char* root){
+   char path[280];int n=snprintf(path,sizeof(path),"%s/PRISMA.TXT",root);
+   if(n<0||n>=int(sizeof(path)))return false;
+   struct stat st;
+   if(stat(path,&st)!=0)return errno==ENOENT;
+   if(!S_ISREG(st.st_mode)||st.st_size<1||st.st_size>1024)return false;
+   FILE* f=fopen(path,"rb");if(!f)return false;
+   char buf[1025];size_t got=fread(buf,1,size_t(st.st_size),f);fclose(f);
+   if(got!=size_t(st.st_size)||memchr(buf,0,got))return false;
+   buf[got]=0;
+   char exec[110]={};bool hasControl=false;
+   char* save=nullptr;
+   for(char* line=strtok_r(buf,"\r\n",&save);line;line=strtok_r(nullptr,"\r\n",&save)){
+     while(*line==' '||*line=='\t')++line;
+     char* end=line+strlen(line);
+     while(end>line&&(end[-1]==' '||end[-1]=='\t'))*--end=0;
+     if(!*line||*line=='#'||*line==';')continue;
+     if(!strncasecmp(line,"EXEC=",5)&&!exec[0]){
+       const char* value=line+5;
+       if(*value=='\\'||*value=='/')++value;
+       size_t len=strlen(value);if(!len||len>=sizeof(exec))return false;
+       for(unsigned i=0;i<len;i++){
+         char c=toupper((unsigned char)value[i]);if(c=='/')c='\\';
+         if(!((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='~'||c=='.'||c=='\\'))return false;
+         exec[i]=c;
+       }
+     }else if(!strncasecmp(line,"CONTROLS=",9)&&!hasControl){
+       const char* value=line+9;
+       if(!strcasecmp(value,"CARMEN")){carmen=true;pad=false;}
+       else if(!strcasecmp(value,"PAD")){carmen=false;pad=true;}
+       else if(!strcasecmp(value,"MOUSE")){carmen=false;pad=false;}
+       else return false;
+       hasControl=true;
+     }else return false;
+   }
+   if(!exec[0])return false;
+   for(unsigned i=0;i<choiceCount;i++){
+     char dir[96],cmd[13],candidate[110];
+     if(!commandParts(choices[i],dir,sizeof(dir),cmd))continue;
+     int n=snprintf(candidate,sizeof(candidate),"%s%s%s",dir+1,dir[1]?"\\":"",cmd);
+     if(n<0||n>=int(sizeof(candidate)))continue;
+     if(!strcmp(candidate,exec)){
+       autoChoice=i;strcpy(launch,cmd);configured=true;
+       Serial.printf("SC035 PROFILE EXEC=%s CONTROLS=%s\n",candidate,carmen?"CARMEN":pad?"PAD":"MOUSE");
+       return true;
+     }
+   }
+   return false;
+ }
  int overlayFind(uint32_t lba)const{
    for(unsigned i=0;i<overlayUsed;i++)if(overlayTags[i]==lba)return int(i);
    return -1;
@@ -163,7 +215,7 @@ class FolderDisk final : public Faux86::DiskInterface {
    while(auto* e=readdir(d)){
      const char* name=e->d_name;
      if(!strcmp(name,".")||!strcmp(name,".."))continue;
-     if(name[0]=='.'||!strcasecmp(name,"DESKTOP.INI")||!strcasecmp(name,"THUMBS.DB"))continue;
+     if((parent==0&&!strcasecmp(name,"PRISMA.TXT"))||name[0]=='.'||!strcasecmp(name,"DESKTOP.INI")||!strcasecmp(name,"THUMBS.DB"))continue;
      if(count>=maxNodes){ok=false;break;}
      Node& n=nodes[count];
      if(!shortName(name,n.name)){Serial.printf("SC027 unsupported DOS 8.3 name: %s\n",name);ok=false;break;}
@@ -273,6 +325,7 @@ public:
    }
    cacheData=(uint8_t*)ps_calloc(cacheCount,cacheSize);
    chooseLaunch(path);
+   if(!applyProfile(path)){Serial.println("SC035 invalid PRISMA.TXT or executable absent");return;}
    valid=true;
    Serial.printf("SC027 FAT16 nodes=%u used_clusters=%u PSRAM_metadata=%u\n",count,next-2,unsigned(maxNodes*sizeof(Node)+4*(clusters+2)));
  }
@@ -311,6 +364,8 @@ public:
  int automaticChoice()const{return autoChoice;}
  bool launchParts(unsigned i,char* dir,size_t cap,char* cmd)const{return i<choiceCount&&commandParts(choices[i],dir,cap,cmd);}
  bool isCarmen()const{return carmen;}
+ bool usePad()const{return pad;}
+ bool hasProfile()const{return configured;}
  bool isValid() override{return valid;}
  uint64_t getSize() override{return uint64_t(diskSectors)*512;}
  uint64_t seek(uint64_t n) override{pos=min<uint64_t>(n,getSize());return pos;}
