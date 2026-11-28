@@ -34,6 +34,14 @@ virtual int write(const uint8_t*,unsigned)=0;
 int main(int argc,char**argv){
  FolderDisk disk(argv[1]);
  if(!disk.isValid())return 1;
+ if(argc==5){
+   if(disk.launchCount()!=unsigned(atoi(argv[4])))return 11;
+   int idx=disk.automaticChoice();
+   if(!strcmp(argv[3],"-"))return idx<0?0:12;
+   char dir[96],cmd[13];
+   if(idx<0||!disk.launchParts(idx,dir,sizeof(dir),cmd))return 13;
+   return strcmp(dir,argv[2])||strcmp(cmd,argv[3])?14:0;
+ }
  FILE* out=fopen(argv[2],"wb");
  if(!out)return 2;
  uint8_t buf[4096];
@@ -63,6 +71,14 @@ int main(int argc,char**argv){
         target=d/("check-"+Path(path).name)
         subprocess.run(["mcopy","-i",spec,"::/"+path,str(target)],check=True)
         assert target.read_bytes()==(g/path).read_bytes(),path
+    outrun=d/"Outrun";outrun.mkdir();(outrun/"GAME").mkdir()
+    (outrun/"GAME"/"OUTRUN.EXE").write_bytes(b"MZ")
+    (outrun/"GAME"/"SETUP.EXE").write_bytes(b"MZ")
+    (outrun/"README.COM").write_bytes(b"x")
+    subprocess.run([str(d/"test"),str(outrun),r"\GAME","OUTRUN.EXE","3"],check=True)
+    unknown=d/"UNKNOWN";unknown.mkdir()
+    (unknown/"ONE.EXE").write_bytes(b"MZ");(unknown/"TWO.EXE").write_bytes(b"MZ")
+    subprocess.run([str(d/"test"),str(unknown),"-","-","2"],check=True)
     (g/"LONGFILENAME.TXT").touch()
     assert subprocess.run([str(d/"test"),str(g),str(img)]).returncode==1
 print("SC027 FAT16: MBR/BPB, nested file, multi-cluster file, empty file, exact bytes, launch detection, cache hits, volatile writes and unchanged original, invalid 8.3 rejected")
