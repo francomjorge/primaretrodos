@@ -85,6 +85,15 @@ int main(int argc,char**argv){
     unknown=d/"UNKNOWN";unknown.mkdir()
     (unknown/"ONE.EXE").write_bytes(b"MZ");(unknown/"TWO.EXE").write_bytes(b"MZ")
     subprocess.run([str(d/"test"),str(unknown),"-","-","2"],check=True)
+    # Explicit profile overrides ambiguity, including working directory.
+    (unknown/"PRISMA.TXT").write_text("EXEC=TWO.EXE\nCONTROLS=PAD\n")
+    subprocess.run([str(d/"test"),str(unknown),"\\","TWO.EXE","2"],check=True)
+    (outrun/"PRISMA.TXT").write_text("EXEC=GAME/SETUP.EXE\nCONTROLS=MOUSE\n")
+    subprocess.run([str(d/"test"),str(outrun),r"\GAME","SETUP.EXE","3"],check=True)
+    (unknown/"PRISMA.TXT").write_text("EXEC=ABSENT.EXE\n")
+    assert subprocess.run([str(d/"test"),str(unknown),str(img)]).returncode==1
+    (unknown/"PRISMA.TXT").write_text("EXEC=../TWO.EXE\n")
+    assert subprocess.run([str(d/"test"),str(unknown),str(img)]).returncode==1
     (g/"LONGFILENAME.TXT").touch()
     assert subprocess.run([str(d/"test"),str(g),str(img)]).returncode==1
 print("SC027 FAT16: MBR/BPB, nested file, multi-cluster file, empty file, exact bytes, launch detection, cache hits, volatile writes and unchanged original, invalid 8.3 rejected")
