@@ -33,34 +33,105 @@ class FolderDisk final : public Faux86::DiskInterface {
  bool overlayFailed=false;
  char launch[13]={};
  bool carmen=false;
+ uint16_t choices[maxNodes]={};
+ unsigned choiceCount=0;
+ int autoChoice=-1;
  static bool executable(const Node& n){
-   return !n.dir&&(!memcmp(n.name+8,"EXE",3)||!memcmp(n.name+8,"COM",3)||!memcmp(n.name+8,"BAT",3));
+   return !n.dir&&n.bytes&&(!memcmp(n.name+8,"EXE",3)||!memcmp(n.name+8,"COM",3)||!memcmp(n.name+8,"BAT",3));
  }
  static void filename(const Node& n,char* out){
    unsigned b=0;for(unsigned i=0;i<8&&n.name[i]!=' ';i++)out[b++]=n.name[i];
-   out[b++]='.';for(unsigned i=8;i<11&&n.name[i]!=' ';i++)out[b++]=n.name[i];
+   unsigned ext=0;for(unsigned i=8;i<11&&n.name[i]!=' ';i++)++ext;
+   if(ext){out[b++]='.';for(unsigned i=0;i<ext;i++)out[b++]=n.name[8+i];}
    out[b]=0;
  }
- void chooseLaunch(const char* path){
-   char lower[256];unsigned n=0;
-   for(;path[n]&&n<sizeof(lower)-1;n++)lower[n]=tolower((unsigned char)path[n]);
-   lower[n]=0;carmen=strstr(lower,"carmen")!=nullptr;
-   const char* preferred[]={"PRISMA.BAT","CARMEN.BAT","CARMEN.EXE","CARMEN.COM","WORLD.BAT","WORLD.EXE","WORLD.COM","PRINCE.EXE","PRINCE.COM","START.BAT","PLAY.BAT","RUN.BAT","GAME.BAT"};
-   unsigned best=999,chosen=0,unique=0,number=0;
-   for(unsigned i=1;i<count;i++){
-     if(nodes[i].parent||!executable(nodes[i]))continue;
-     char name[13];filename(nodes[i],name);
-     Serial.printf("SC031 DOS executable %s\n",name);
-     if(strstr(name,"SETUP")||strstr(name,"INSTALL")||strstr(name,"CONFIG")||strstr(name,"UNINST")||strstr(name,"README"))continue;
-     unique=i;++number;
-     for(unsigned rank=0;rank<sizeof(preferred)/sizeof(*preferred);rank++){
-       if(rank>=1&&rank<=6&&!carmen)continue;
-       if(!strcmp(name,preferred[rank])&&rank<best){chosen=i;best=rank;}
-     }
+ static bool safeShellName(const char* s){
+   for(;*s;s++)if(!((*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9')||*s=='_'||*s=='-'||*s=='~'||*s=='.'))return false;
+   return true;
+ }
+ bool commandParts(unsigned id,char* dir,size_t cap,char* cmd)const{
+   if(id==0||id>=count||!executable(nodes[id]))return false;
+   filename(nodes[id],cmd);
+   if(!safeShellName(cmd))return false;
+   uint16_t parents[8];unsigned n=0,p=nodes[id].parent;
+   while(p){if(n>=8||p>=count)return false;parents[n++]=p;p=nodes[p].parent;}
+   if(cap<2)return false;
+   strcpy(dir,"\\");
+   while(n){
+     char name[13];filename(nodes[parents[--n]],name);
+     if(!safeShellName(name))return false;
+     size_t len=strlen(dir),add=strlen(name);
+     if(len+add+2>cap)return false;
+     if(len>1)strcat(dir,"\\");
+     strcat(dir,name);
    }
-   if(!chosen&&number==1)chosen=unique;
-   if(chosen)filename(nodes[chosen],launch);
-   Serial.printf("SC031 DOS launch=%s carmen=%d candidates=%u\n",launch[0]?launch:"MANUAL",carmen,number);
+   return true;
+ }
+ static void normalized(const char* in,char* out,size_t cap){
+   unsigned k=0;
+   for(;*in&&k+1<cap;in++){
+     unsigned c=toupper((unsigned char)*in);
+     if((c>='A'&&c<='Z')||(c>='0'&&c<='9'))out[k++]=char(c);
+   }
+   out[k]=0;
+ }
+ static bool utility(const char* stem){
+   const char* names[]={"SETUP","INSTALL","CONFIG","UNINST","UNINSTALL","README","SOUND","SETSOUND","SNDSETUP","TEST","DEMO","HELP","DOSBOX","DOS4GW","CWSDPMI","MOUSE","EDIT","PRINT","INTRO","CRACK","PATCH"};
+   for(auto* n:names)if(!strcmp(stem,n))return true;
+   return !strncmp(stem,"SETUP",5)||!strncmp(stem,"INSTALL",7)||!strncmp(stem,"UNINST",6);
+ }
+ int score(unsigned id,const char* folder)const{
+   char name[13],stem[13];filename(nodes[id],name);
+   strcpy(stem,name);char* dot=strrchr(stem,'.');if(dot)*dot=0;
+   if(utility(stem))return -1;
+   char norm[16];normalized(stem,norm,sizeof(norm));
+   if(!strcmp(stem,"PRISMA"))return !strcmp(name,"PRISMA.BAT")?1000:0;
+   int rank=0;
+   if(strlen(norm)>=3&&(!strcmp(folder,norm)||strstr(folder,norm)))rank=300;
+   struct Alias{const char* folder;const char* stem;};
+   static const Alias aliases[]={
+     {"OUTRUN","OUTRUN"},{"OUTRUN","OUTRUN1"},{"OUTRUN","OUTRUN2"},
+     {"CARMEN","CARMEN"},{"CARMEN","WORLD"},{"CARMEN","CARMEN2"},{"CARMEN","WITWICS"},
+     {"PERSIA","PRINCE"},{"PRINCE","PRINCE"},{"STREETROD2","SR2"},{"STREETROD2","STREET2"},
+     {"STREETROD2","STREET"},{"STREETROD","SR"},{"SIMCITY","SIMCITY"},{"CIVILIZATION","CIV"},
+     {"COLONIZATION","COLONIZE"},{"INCREDIBLE","TIM"},{"WOLFENSTEIN","WOLF3D"},
+     {"DUKE","DUKE3D"},{"GRANDTHEFTAUTO","GTA"},{"COMMANDCONQUER","CNC"},
+     {"UFO","UFO"},{"UFO","GEOSCAPE"}
+   };
+   for(const auto& a:aliases)if(strstr(folder,a.folder)&&!strcmp(stem,a.stem))rank=(rank>400?rank:400);
+   const char* generic[]={"START","PLAY","RUN","GAME","GO","LAUNCH"};
+   for(auto* g:generic)if(!strcmp(stem,g))rank=(rank>100?rank:100);
+   if(rank>0){
+     // Favor matching batch wrappers, then executable over COM if the names
+     // match; unknown programs with multiple candidates remain a choice.
+     if(!memcmp(nodes[id].name+8,"BAT",3))rank+=20;
+     else if(!memcmp(nodes[id].name+8,"EXE",3))rank+=10;
+   }
+   return rank;
+ }
+ void chooseLaunch(const char* path){
+   const char* leaf=strrchr(path,'/');leaf=leaf?leaf+1:path;
+   char folder[256];normalized(leaf,folder,sizeof(folder));
+   carmen=strstr(folder,"CARMEN")!=nullptr;
+   int best=-1;unsigned ties=0,eligible=0,lastEligible=0;
+   for(unsigned i=1;i<count;i++){
+     if(!executable(nodes[i]))continue;
+     char dir[96],cmd[13];
+     if(!commandParts(i,dir,sizeof(dir),cmd)){Serial.printf("SC032 DOS skip unsafe path %s\n",nodes[i].path);continue;}
+     int rank=score(i,folder);
+     choices[choiceCount]=i;
+     Serial.printf("SC032 DOS candidate %u %s %s rank=%d\n",choiceCount,dir,cmd,rank);
+     if(rank>=0){
+       ++eligible;lastEligible=choiceCount;
+       if(rank>best){best=rank;autoChoice=choiceCount;ties=1;}
+       else if(rank==best)++ties;
+     }
+     ++choiceCount;
+   }
+   if(eligible==1)autoChoice=lastEligible;
+   else if(best<=0||ties!=1)autoChoice=-1;
+   if(autoChoice>=0)filename(nodes[choices[autoChoice]],launch);
+   Serial.printf("SC032 DOS launch=%s candidates=%u eligible=%u\n",launch[0]?launch:"CHOOSER",choiceCount,eligible);
  }
  int overlayFind(uint32_t lba)const{
    for(unsigned i=0;i<overlayUsed;i++)if(overlayTags[i]==lba)return int(i);
@@ -204,6 +275,9 @@ public:
  }
  ~FolderDisk(){if(file)fclose(file);free(nodes);free(fat);free(owner);free(cacheData);free(overlay);}
  const char* launchCommand()const{return launch;}
+ unsigned launchCount()const{return choiceCount;}
+ int automaticChoice()const{return autoChoice;}
+ bool launchParts(unsigned i,char* dir,size_t cap,char* cmd)const{return i<choiceCount&&commandParts(choices[i],dir,cap,cmd);}
  bool isCarmen()const{return carmen;}
  bool isValid() override{return valid;}
  uint64_t getSize() override{return uint64_t(diskSectors)*512;}
