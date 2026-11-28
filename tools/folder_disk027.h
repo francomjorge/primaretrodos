@@ -9,7 +9,7 @@ class FolderDisk final : public Faux86::DiskInterface {
  static constexpr uint32_t diskSectors=65536,partSectors=64*16*63-part;
  static constexpr uint32_t rootStart=part+1+2*fatSectors,dataStart=rootStart+rootSectors;
  static constexpr uint32_t clusters=(part+partSectors-dataStart)/spc;
- static constexpr unsigned maxNodes=512,cacheCount=8,cacheSize=4096,overlayCount=512;
+ static constexpr unsigned maxNodes=512,cacheCount=32,cacheSize=4096,overlayCount=512;
  struct Node {
    char path[256],name[11];
    uint32_t bytes;
@@ -27,6 +27,8 @@ class FolderDisk final : public Faux86::DiskInterface {
  struct CacheSlot {uint32_t key=UINT32_MAX;unsigned used=0;};
  CacheSlot cache[cacheCount];
  uint8_t* cacheData=nullptr;
+ uint8_t* resident=nullptr;
+ uint32_t residentOffsets[maxNodes]={};
  uint8_t* overlay=nullptr;
  uint32_t overlayTags[overlayCount];
  unsigned overlayUsed=0;
@@ -232,6 +234,7 @@ class FolderDisk final : public Faux86::DiskInterface {
    uint32_t offset=(cl-n.first)*spc+rel%spc;
    if(n.dir){directorySector(b,id,offset);return true;}
    offset*=512;if(offset>=n.bytes)return true;
+   if(resident){memcpy(b,resident+residentOffsets[id]+offset,min<uint32_t>(512,n.bytes-offset));++diskHits;return true;}
    uint32_t page=offset/cacheSize,key=(id<<16)|page;
    unsigned slot=(id*17+page)%cacheCount;
    unsigned want=min<uint32_t>(512,n.bytes-offset);
@@ -273,7 +276,36 @@ public:
    valid=true;
    Serial.printf("SC027 FAT16 nodes=%u used_clusters=%u PSRAM_metadata=%u\n",count,next-2,unsigned(maxNodes*sizeof(Node)+4*(clusters+2)));
  }
- ~FolderDisk(){if(file)fclose(file);free(nodes);free(fat);free(owner);free(cacheData);free(overlay);}
+ ~FolderDisk(){if(file)fclose(file);free(nodes);free(fat);free(owner);free(cacheData);free(overlay);free(resident);}
+ bool primeSmallGame(uint32_t budget){
+   if(!valid||resident)return false;
+   uint32_t size=0;
+   for(unsigned i=1;i<count;i++){
+     if(nodes[i].dir)continue;
+     if(nodes[i].bytes>budget-size)return false;
+     residentOffsets[i]=size;size+=nodes[i].bytes;
+   }
+   if(!size)return false;
+   uint8_t* data=(uint8_t*)ps_calloc(1,size);
+   if(!data)return false;
+   uint32_t t=micros();
+   for(unsigned i=1;i<count;i++){
+     if(nodes[i].dir||!nodes[i].bytes)continue;
+     FILE* f=fopen(nodes[i].path,"rb");
+     if(!f){free(data);return false;}
+     uint32_t done=0;
+     while(done<nodes[i].bytes){
+       unsigned n=min<uint32_t>(8192,nodes[i].bytes-done);
+       if(fread(data+residentOffsets[i]+done,1,n,f)!=n){fclose(f);free(data);return false;}
+       done+=n;delay(1);
+     }
+     fclose(f);
+   }
+   resident=data;
+   free(cacheData);cacheData=nullptr;
+   Serial.printf("SC033 DISK resident bytes=%u load_us=%u\n",size,micros()-t);
+   return true;
+ }
  const char* launchCommand()const{return launch;}
  unsigned launchCount()const{return choiceCount;}
  int automaticChoice()const{return autoChoice;}
