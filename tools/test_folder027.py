@@ -50,6 +50,12 @@ int main(int argc,char**argv){
  fclose(out);
  if(strcmp(disk.launchCommand(),"GAME.EXE"))return 5;
  if(!diskHits)return 6;
+ if(disk.primeSmallGame(16))return 15;
+ if(!disk.primeSmallGame(65536))return 16;
+ FILE* original=fopen(argv[2],"rb");if(!original)return 17;
+ disk.seek(0);uint8_t expected[4096];
+ while(auto n=disk.read(buf,sizeof(buf))){if(fread(expected,1,n,original)!=unsigned(n)||memcmp(expected,buf,n))return 18;}
+ fclose(original);
  disk.seek(512);memset(buf,0x5a,512);
  if(disk.write(buf,512)!=512)return 7;
  disk.seek(512);memset(buf,0,512);
