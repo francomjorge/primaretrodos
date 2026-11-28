@@ -154,7 +154,7 @@ jobs:
           stamp=("SC036-DOS / "+sha).encode()
           assert stamp in app,stamp
           assert b"SC035 CLASSIC 071 VM READY" in app
-          assert b"PRDOS032 / MOTOR 071" in app
+          assert b"DOS CLASICO" in app, "Missing classic DOS detail"
           assert b"DOS TOUCH LAUNCHER" in app
           assert b"VOLVER" in app
           assert b"JUEGOS" in app
