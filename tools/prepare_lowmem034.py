@@ -21,8 +21,8 @@ with tempfile.TemporaryDirectory() as tmp:
         out=d/("check-"+name)
         subprocess.run(["mcopy","-i",str(img),"::/"+name,str(out)],check=True)
         assert out.read_bytes()==data
-    copy("SVARCOM.COM",shell)
-    config=b"FILES=20\r\nBUFFERS=5\r\nLASTDRIVE=C\r\nSHELL=A:\\SVARCOM.COM /E:256 /P=A:\\AUTOEXEC.BAT\r\n"
+    copy("COMMAND.COM",shell)
+    config=b"FILES=20\r\nBUFFERS=5\r\nLASTDRIVE=C\r\nSHELL=A:\\COMMAND.COM /E:256 /P\r\n"
     auto=b"@ECHO OFF\r\nPROMPT $P$G\r\nECHO PRISMA DOS LOWMEM\r\nA:\\PRMEM.COM\r\nC:\r\n"
     for name,data in [("FDCONFIG.SYS",config),("CONFIG.SYS",config),("AUTOEXEC.BAT",auto),("FDAUTO.BAT",auto)]:
         copy(name,data)
