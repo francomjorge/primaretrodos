@@ -3,6 +3,12 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <esp_system.h>
+#include <esp_attr.h>
+static void homeUI();
+static RTC_NOINIT_ATTR uint32_t adminOffMagic;
+static bool adminDisableRequested=false,adminBootChecked=false;
+static constexpr uint32_t adminOffValue=0x504f4646;
+static bool adminSessionOff(){return adminOffMagic==adminOffValue;}
 #include <errno.h>
 #include <unistd.h>
 #include "admin_page039.h"
@@ -154,8 +160,8 @@ static void adminUploadFinish(){
     String error=adminUploadError.length()?adminUploadError:String("No se pudo completar archivo");
     adminCleanup();adminUploadCount=0;adminError(409,error);
 }
-static void adminStart(){
-    adminMode=true;adminExitHeld=false;
+static void adminNetworkStart(){
+    if(adminHttp||adminSessionOff())return;
     bool mounted=mountLibrarySD();
     bool wifi=false;
     if(mounted){
@@ -188,14 +194,39 @@ static void adminStart(){
           adminHttp->streamFile(f,"application/octet-stream");f.close();
         });
         adminHttp->on("/api/upload",HTTP_POST,adminUploadFinish,adminUploadChunk);
+        adminHttp->on("/api/disable",HTTP_POST,[]{
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          adminHttp->send(200,"text/plain","WiFi apagado hasta el proximo encendido");
+          adminDisableRequested=true;
+        });
+        adminHttp->on("/api/preview",HTTP_GET,[]{
+          String p;if(!adminPath(adminHttp->arg("path"),p)||adminDir(p)){adminError(400,"Ruta invalida");return;}
+          String q=p;q.toLowerCase();if(!q.endsWith(".bmp")){adminError(400,"Solo BMP");return;}
+          File f=SD.open(p.substring(3).c_str(),FILE_READ);
+          if(!f){adminError(404,"Imagen no disponible");return;}
+          adminHttp->streamFile(f,"image/bmp");f.close();
+        });
         adminHttp->onNotFound([]{adminError(404,"No encontrado");});
         adminHttp->begin();
         Serial.printf("SC039 ADMIN SD READY %s %s\n",adminSSID.c_str(),adminIP.c_str());
       }
     }
+    if(!wifi)WiFi.mode(WIFI_OFF);
+    Serial.printf("SC040 WIFI start heap=%u psram=%u\n",ESP.getFreeHeap(),ESP.getFreePsram());
+}
+static void adminNetworkStop(bool session){
+    if(session)adminOffMagic=adminOffValue;
+    adminCleanup();
+    if(adminHttp){adminHttp->stop();delete adminHttp;adminHttp=nullptr;}
+    WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);
+    Serial.printf("SC040 WIFI off session=%d heap=%u psram=%u\n",session,ESP.getFreeHeap(),ESP.getFreePsram());
+}
+static void adminStart(){
+    adminMode=true;adminExitHeld=false;
+    adminNetworkStart();
     auto& d=ui();const auto& t=RetroUI::themes[0];d.fillScreen(BG);
     RetroUI::center(d,240,30,"ADMIN SD",3,0xffff);
-    if(!mounted||!wifi)RetroUI::center(d,240,180,!mounted?"SD NO DISPONIBLE":"ERROR WIFI",2,0xfbe0);
+    if(!adminHttp)RetroUI::center(d,240,180,adminSessionOff()?"WIFI OFF / RECONECTAR EQUIPO":!sdMounted?"SD NO DISPONIBLE":"ERROR WIFI",1,0xfbe0);
     else{
       RetroUI::center(d,240,98,"CONECTAR A RED WIFI",2,0x9cfa);
       RetroUI::center(d,240,136,adminSSID.c_str(),2,0xffff);
@@ -206,16 +237,25 @@ static void adminStart(){
       RetroUI::center(d,240,330,url.c_str(),2,0xffff);
       RetroUI::center(d,240,382,"Salir al terminar las transferencias",1,0x9cfa);
     }
-    RetroUI::button(d,56,418,368,48,"SALIR",t,true);showUI();
+    RetroUI::button(d,12,418,220,48,"VOLVER",t,true);
+    RetroUI::button(d,248,418,220,48,"WIFI OFF",t);showUI();
+}
+static void adminNetworkTick(){
+    if(!adminBootChecked){
+      adminBootChecked=true;
+      if(esp_reset_reason()==ESP_RST_POWERON)adminOffMagic=0;
+      adminNetworkStart();
+    }
+    if(adminHttp)adminHttp->handleClient();
+    if(adminDisableRequested){
+      adminDisableRequested=false;adminNetworkStop(true);adminMode=false;homeUI();
+    }
 }
 static void adminTick(){
-    if(adminHttp)adminHttp->handleClient();
     pollTouch();
-    if(npoints){if(hit(points[0],56,418,368,48))adminExitHeld=true;}
-    else if(adminExitHeld){
-      adminCleanup();if(adminHttp)adminHttp->stop();
-      WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);
-      Serial.flush();ESP.restart();
-    }
+    if(npoints){
+      if(hit(points[0],248,418,220,48)){adminNetworkStop(true);adminMode=false;homeUI();return;}
+      if(hit(points[0],12,418,220,48))adminExitHeld=true;
+    }else if(adminExitHeld){adminExitHeld=false;adminMode=false;homeUI();}
     delay(2);
 }
