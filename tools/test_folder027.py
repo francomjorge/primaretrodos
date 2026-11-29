@@ -114,7 +114,9 @@ int main(int argc,char**argv){
         target=d/("alias-"+Path(alias).name)
         subprocess.run(["mcopy","-i",spec,"::/"+alias,str(target)],check=True)
         assert target.read_bytes()==(g/original).read_bytes(),alias
+    for i in range(600): (g/f"R{i:04}.DAT").touch()
+    subprocess.run([str(d/"test"),str(g),str(img)],check=True)
     overflow=d/"OVERFLOW";overflow.mkdir()
-    for i in range(513): (overflow/f"F{i:04}.DAT").touch()
+    for i in range(2049): (overflow/f"F{i:04}.DAT").touch()
     assert subprocess.run([str(d/"test"),str(overflow),str(img)]).returncode==1
 print("SC027 FAT16: MBR/BPB, nested file, multi-cluster file, empty file, exact bytes, launch detection, cache hits, volatile writes and unchanged original, virtual aliases, 600 nested files, root overflow rejected")
