@@ -12,6 +12,7 @@ static bool adminSessionOff(){return adminOffMagic==adminOffValue;}
 #include <errno.h>
 #include <unistd.h>
 #include "admin_page039.h"
+#include "zip044a.h"
 static WebServer* adminHttp=nullptr;
 static bool adminMode=false,adminExitHeld=false;
 static String adminSSID,adminPass,adminToken,adminIP;
@@ -221,6 +222,29 @@ static void adminNetworkStart(){
           if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
           if(!debug042Clear()){adminError(409,"Desactivar captura antes de borrar");return;}
           adminHttp->send(200,"text/plain","OK");
+        });
+        adminHttp->on("/api/debug/zip",HTTP_GET,[]{
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!mountLibrarySD()){adminError(503,"SD no montada");return;}
+          debug042Flush(true);
+          PrismaZip::Entry entries[22]={
+            {"/sd/PRISMA-DEBUG.LOG","PRISMA-DEBUG.LOG",0,0,0},
+            {"/sd/PRISMA-AUTO.CSV","PRISMA-AUTO.CSV",0,0,0},
+            {"/sd/PRISMA-AUTO.TXT","PRISMA-AUTO.TXT",0,0,0},
+            {"/sd/PRISMA-AUTO.STATE","PRISMA-AUTO.STATE",0,0,0},
+            {"/sd/PRISMA-AUTO.QUEUE","PRISMA-AUTO.QUEUE",0,0,0}
+          };
+          char rotated[16][40];unsigned count=5;
+          for(unsigned i=0;i<16;i++){
+            snprintf(rotated[i],sizeof(rotated[i]),"/sd/PRISMA-DEBUG-%02u.LOG",i+1);
+            entries[count++]={rotated[i],rotated[i]+4,0,0,0};
+          }
+          const char* tmp="/sd/PRISMA-DIAG.TMP";
+          if(!PrismaZip::make(tmp,entries,count,[]{delay(1);})){adminError(507,"ZIP sin registros o error de SD");return;}
+          File f=SD.open("/PRISMA-DIAG.TMP",FILE_READ);
+          if(!f){remove(tmp);adminError(500,"No se puede abrir ZIP");return;}
+          adminHttp->sendHeader("Content-Disposition","attachment; filename=PRISMA-DIAGNOSTICS.zip");
+          adminHttp->streamFile(f,"application/zip");f.close();remove(tmp);
         });
         adminHttp->on("/api/debug/download",HTTP_GET,[]{
           debug042Flush(true);

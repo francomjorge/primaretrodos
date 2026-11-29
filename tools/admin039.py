@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil,sys
 root=Path(sys.argv[1]);src=root/"src";tools=Path(__file__).parent
 shutil.copyfile(tools/"admin039.h",src/"admin039.h")
+shutil.copyfile(tools/"zip044a.h",src/"zip044a.h")
 page=(tools/"admin039.html").read_text()
 assert ')PRISMADMIN"' not in page
 (src/"admin_page039.h").write_text('#pragma once\nstatic const char adminPage039[] PROGMEM = R"PRISMADMIN('+page+')PRISMADMIN";\n')
