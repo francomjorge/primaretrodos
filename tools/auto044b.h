@@ -1,11 +1,47 @@
 #pragma once
 // Included immediately before loop(), after the native and DOS handoffs.
 #include "auto_upload044b.h"
+#include <esp_timer.h>
+#include <esp_attr.h>
 static constexpr const char* aq="/sd/PRISMA-AUTO.QUEUE",*as="/sd/PRISMA-AUTO.STATE",*ac="/sd/PRISMA-AUTO.CSV",*at="/sd/PRISMA-AUTO.TXT";
-static unsigned ai=0,ad=90,an=0;
+static constexpr unsigned AUTO_SECONDS=60;
+static unsigned ai=0,ad=AUTO_SECONDS,an=0;
 static char arun[32]={},aphase='F',aitem[260]={};
 static bool aboot=false,arunning=false,auploadTried=false,aretry=false;
 static uint32_t astart=0;
+// Independent ESP timer service (task dispatch), not the DOS/SCUMM tick.
+// No SD, logging, allocation or locks in the timeout callback.
+static constexpr uint32_t AUTO_TIMEOUT_MAGIC=0x41543630u;
+struct AutoTimeoutRecord {uint32_t magic,runHash,index;};
+RTC_NOINIT_ATTR static AutoTimeoutRecord autoTimeoutRecord;
+static esp_timer_handle_t autoDeadline=nullptr;
+static uint32_t autoDeadlineHash=0,autoDeadlineIndex=0;
+static uint32_t aRunHash(const char* s){
+    uint32_t h=2166136261u;
+    while(*s)h=(h^uint8_t(*s++))*16777619u;
+    return h;
+}
+static void aDeadlineCallback(void*){
+    autoTimeoutRecord.runHash=autoDeadlineHash;
+    autoTimeoutRecord.index=autoDeadlineIndex;
+    __atomic_store_n(&autoTimeoutRecord.magic,AUTO_TIMEOUT_MAGIC,__ATOMIC_RELEASE);
+    esp_restart();
+}
+static bool aArmDeadline(){
+    if(!autoDeadline){
+      esp_timer_create_args_t args={};
+      args.callback=aDeadlineCallback;args.dispatch_method=ESP_TIMER_TASK;args.name="auto60";
+      if(esp_timer_create(&args,&autoDeadline)!=ESP_OK)return false;
+    }
+    autoDeadlineHash=aRunHash(arun);autoDeadlineIndex=ai;
+    __atomic_store_n(&autoTimeoutRecord.magic,0u,__ATOMIC_RELEASE);
+    astart=millis();
+    return esp_timer_start_once(autoDeadline,uint64_t(AUTO_SECONDS)*1000000ULL)==ESP_OK;
+}
+static bool aWasHardTimeout(){
+    return __atomic_load_n(&autoTimeoutRecord.magic,__ATOMIC_ACQUIRE)==AUTO_TIMEOUT_MAGIC&&
+      autoTimeoutRecord.runHash==aRunHash(arun)&&autoTimeoutRecord.index==ai;
+}
 // Internal NVS guard is committed before launch, and a failed SD write
 // leaves it halted. No reboot-driven retry of a permanently failing SD.
 struct AGuard {char run[32];uint32_t index,total,seconds;char phase;};
@@ -102,9 +138,9 @@ static bool aScanDOS(FILE* f,const char* root,bool categories){
 }
 static bool aStart(unsigned seconds){
     if(arunning||(aphase!='F'&&aphase!='H')||!mountLibrarySD())return false;
-    if(seconds!=30&&seconds!=90&&seconds!=180)return false;
-    ad=seconds;an=0;ai=0;
-    snprintf(arun,sizeof(arun),"SC044C-%08lx-%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+    if(seconds!=AUTO_SECONDS)return false;
+    ad=AUTO_SECONDS;an=0;ai=0;
+    snprintf(arun,sizeof(arun),"SC044D-%08lx-%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
     FILE* f=fopen("/sd/PRISMA-AUTO.QTMP","wb");if(!f)return false;
     bool ok=aScanDOS(f,"/sd/DOS",true);
     scanSD();
@@ -163,8 +199,12 @@ static bool aTick(){
         if(g.index==ai&&g.phase=='P'&&aphase=='R')aphase='P';
       }
       if(aphase=='P'){
-        if(!aItem(ai,aitem,sizeof(aitem))||!aResult("RESET_OR_POWER_LOSS",0)||!aSave(ai+1,'R')){aHalt();return false;}
+        bool hard=aWasHardTimeout();
+        if(!aItem(ai,aitem,sizeof(aitem))||!aResult(hard?"HARD_TIMEOUT_60S":"RESET_OR_POWER_LOSS",hard?AUTO_SECONDS*1000u:0)||!aSave(ai+1,'R')){aHalt();return false;}
       }
+      __atomic_store_n(&autoTimeoutRecord.magic,0u,__ATOMIC_RELEASE);
+      // Normalize older unfinished sessions to the new fixed deadline.
+      if(aphase=='R'&&ad!=AUTO_SECONDS){ad=AUTO_SECONDS;if(!aSave(ai,'R')){aHalt();return false;}}
       if(aphase!='F'&&aphase!='H')debug042Set(true);
     }
     if(aphase=='H')return false;
@@ -178,12 +218,12 @@ static bool aTick(){
       return false;
     }
     if(arunning){
+      // Start graceful checkpoint/reboot one second before the hard ceiling.
+      // DOS prompt, chooser, loading, graphics and SCUMM all share the same deadline.
       if(dosActive){
-        const char* state=dos_auto_state();
-        if(!strcmp(state,"NEEDS_EXECUTABLE")){aRestart(state);return true;}
-        if(millis()-astart>=ad*1000u){aRestart(state);return true;}
+        if(millis()-astart>=(AUTO_SECONDS-1)*1000u){aRestart(dos_auto_state());return true;}
       }else if(runtimeActive){
-        if(millis()-astart>=ad*1000u){aRestart(diag.phase>=4?"SCUMM_RENDER_OBSERVED":"SCUMM_RUNTIME_UNVERIFIED");return true;}
+        if(millis()-astart>=(AUTO_SECONDS-1)*1000u){aRestart(diag.phase>=4?"SCUMM_RENDER_OBSERVED":"SCUMM_RUNTIME_UNVERIFIED");return true;}
       }else {aRestart("START_FAILED");return true;}
       return false;
     }
@@ -191,10 +231,13 @@ static bool aTick(){
     struct stat st;
     if(stat("/sd/PRISMA-AUTO.STOP",&st)==0){remove("/sd/PRISMA-AUTO.STOP");aFinish();return true;}
     if(!aItem(ai,aitem,sizeof(aitem))||!aSave(ai,'P')){aHalt();return false;}
+    // Arm before any potentially blocking teardown, SD work or engine startup.
+    if(!aArmDeadline()){aHalt();return false;}
+    arunning=true;
     adminMode=false;adminNetworkStop(false);
     debug042Set(true);
     debug042Logf("SC044B AUTO TEST index=%u total=%u path=%s",ai,an,aitem+2);debug042Flush(true);
-    astart=millis();arunning=true;menuCanvas.release();
+    menuCanvas.release();
     if(aitem[0]=='D'){
       dosActive=dos_start_image(lcd,aitem+2);
       if(!dosActive)aRestart("DOS_START_FAILED");
