@@ -10,6 +10,14 @@ def rep(s,a,b):
 p=src/"prisma_diag.cpp";s=p.read_text()
 s='#include "debug042.h"\n'+s
 s=rep(s,' append(buf);if(!periodic||matches(live,buf))Serial.print(buf);',' append(buf);debug042Log(buf);if(!periodic||matches(live,buf))Serial.print(buf);')
+s=rep(s,' diag_logf(false,"PRISMA BOOT 065 reset=%d cpu_mhz=%u\\n",',r''' if(debug042Enabled()&&reason!=ESP_RST_POWERON&&reason!=ESP_RST_BROWNOUT&&history.count){
+   debug042Logf("RETAINED DOS HISTORY reset=%d entries=%u",(int)reason,history.count);
+   for(unsigned i=0;i<history.count;i++){
+     const Entry &e=history.entries[(history.next+N-history.count+i)%N];
+     debug042Logf("PREVIOUS ms=%lu %s",(unsigned long)e.ms,e.text);
+   }
+ }
+ diag_logf(false,"PRISMA BOOT 065 reset=%d cpu_mhz=%u\n",''')
 p.write_text(s+"\n"+(tools/"debug042.inc").read_text())
 p=src/"dos_runtime.cpp";s=p.read_text()
 s='#include "debug042.h"\n'+s
@@ -30,7 +38,7 @@ s=rep(s,'    previousPhase=diag.phase;','    previousPhase=diag.phase;\n    if(d
 s=rep(s,'void loop(){\n  if(!dosActive&&!runtimeActive)adminNetworkTick();','void loop(){\n  debug042Flush();\n  if(!dosActive&&!runtimeActive)adminNetworkTick();')
 s=rep(s,'    adminNetworkStop(false);\n    menuCanvas.release();\n    dosActive=dos_start_image(lcd,path);','    debug042Logf("LAUNCH DOS path=%s heap=%u psram=%u",path,ESP.getFreeHeap(),ESP.getFreePsram());\n    debug042Flush(true);\n    adminNetworkStop(false);\n    menuCanvas.release();\n    dosActive=dos_start_image(lcd,path);\n    debug042Logf("DOS startup result=%d",dosActive);debug042Flush(true);')
 s=rep(s,'              adminNetworkStop(false);menuCanvas.release();scumm_start(lcd);','              debug042Logf("LAUNCH SCUMMVM id=%s heap=%u psram=%u",prisma_selected_id(),ESP.getFreeHeap(),ESP.getFreePsram());debug042Flush(true);\n              adminNetworkStop(false);menuCanvas.release();scumm_start(lcd);')
-s=s.replace('ESP.restart();','debug042Flush(true);ESP.restart();')
+s=s.replace('ESP.restart();','{debug042Flush(true);ESP.restart();}')
 p.write_text(s.replace("SC041-DOS","SC042-DOS"))
 p=src/"retro_ui.h";p.write_text(p.read_text().replace("SC041","SC042"))
 print("SC042: DOS metrics, console startup and errors, SCUMM metrics, launch and reset records")
