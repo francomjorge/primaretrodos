@@ -103,6 +103,18 @@ int main(int argc,char**argv){
     subprocess.run([str(d/"test"),str(unknown),"\\","TWO.EXE","2"],check=True)
     (unknown/"PRISMA.TXT").write_text("EMULATOR=INVALID\n")
     assert subprocess.run([str(d/"test"),str(unknown),str(img)]).returncode==1
-    (g/"LONGFILENAME.TXT").touch()
-    assert subprocess.run([str(d/"test"),str(g),str(img)]).returncode==1
-print("SC027 FAT16: MBR/BPB, nested file, multi-cluster file, empty file, exact bytes, launch detection, cache hits, volatile writes and unchanged original, invalid 8.3 rejected")
+    # Long names map to virtual aliases; exact names take precedence.
+    (g/"LONGFILENAME.TXT").write_bytes(b"long original")
+    (g/"LONGFI~1.TXT").write_bytes(b"exact original")
+    (g/"!!-README-!!.txt").write_bytes(b"readme")
+    for i in range(600):
+        (g/"DATA"/f"F{i:04}.DAT").write_bytes(bytes([i%256]))
+    subprocess.run([str(d/"test"),str(g),str(img)],check=True)
+    for alias,original in (("LONGFI~1.TXT","LONGFI~1.TXT"),("LONGFI~2.TXT","LONGFILENAME.TXT"),("README~1.TXT","!!-README-!!.txt"),("DATA/F0599.DAT","DATA/F0599.DAT")):
+        target=d/("alias-"+Path(alias).name)
+        subprocess.run(["mcopy","-i",spec,"::/"+alias,str(target)],check=True)
+        assert target.read_bytes()==(g/original).read_bytes(),alias
+    overflow=d/"OVERFLOW";overflow.mkdir()
+    for i in range(513): (overflow/f"F{i:04}.DAT").touch()
+    assert subprocess.run([str(d/"test"),str(overflow),str(img)]).returncode==1
+print("SC027 FAT16: MBR/BPB, nested file, multi-cluster file, empty file, exact bytes, launch detection, cache hits, volatile writes and unchanged original, virtual aliases, 600 nested files, root overflow rejected")

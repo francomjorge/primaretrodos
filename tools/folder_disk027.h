@@ -1,6 +1,6 @@
 // SC027: synthesize a DOS FAT16 drive from one selected SD directory.
 // Volatile sector writes in PSRAM only; no modifications to source files.
-// Exact 8.3 names only; reject a tree that cannot be represented losslessly.
+// SC044: grow PSRAM metadata as needed; virtual DOS aliases never rename SD files.
 #include <dirent.h>
 #include <ctype.h>
 #include <errno.h>
@@ -10,7 +10,7 @@ class FolderDisk final : public Faux86::DiskInterface {
  static constexpr uint32_t diskSectors=65536,partSectors=64*16*63-part;
  static constexpr uint32_t rootStart=part+1+2*fatSectors,dataStart=rootStart+rootSectors;
  static constexpr uint32_t clusters=(part+partSectors-dataStart)/spc;
- static constexpr unsigned maxNodes=512,cacheCount=32,cacheSize=4096,overlayCount=512;
+ static constexpr unsigned maxNodes=4096,initialNodes=128,cacheCount=32,cacheSize=4096,overlayCount=512;
  struct Node {
    char path[256],name[11];
    uint32_t bytes;
@@ -20,7 +20,7 @@ class FolderDisk final : public Faux86::DiskInterface {
  Node* nodes=nullptr;
  uint16_t* fat=nullptr;
  uint16_t* owner=nullptr;
- unsigned count=1;
+ unsigned count=1,nodeCapacity=0;
  bool valid=false;
  uint64_t pos=0;
  FILE* file=nullptr;
@@ -29,14 +29,14 @@ class FolderDisk final : public Faux86::DiskInterface {
  CacheSlot cache[cacheCount];
  uint8_t* cacheData=nullptr;
  uint8_t* resident=nullptr;
- uint32_t residentOffsets[maxNodes]={};
+ uint32_t* residentOffsets=nullptr;
  uint8_t* overlay=nullptr;
  uint32_t overlayTags[overlayCount];
  unsigned overlayUsed=0;
  bool overlayFailed=false;
  char launch[13]={};
  bool carmen=false,pad=false,configured=false,classic071=false;
- uint16_t choices[maxNodes]={};
+ uint16_t* choices=nullptr;
  unsigned choiceCount=0;
  int autoChoice=-1;
  static bool executable(const Node& n){
@@ -216,6 +216,54 @@ class FolderDisk final : public Faux86::DiskInterface {
    }
    return true;
  }
+ bool growNodes(){
+   if(count<nodeCapacity)return true;
+   if(nodeCapacity>=maxNodes)return false;
+   unsigned next=nodeCapacity?min<unsigned>(nodeCapacity*2,maxNodes):initialNodes;
+   Node* fresh=(Node*)ps_calloc(next,sizeof(Node));
+   if(!fresh)return false;
+   if(nodes){memcpy(fresh,nodes,count*sizeof(Node));free(nodes);}
+   nodes=fresh;nodeCapacity=next;
+   Serial.printf("SC044 FS GROW nodes=%u bytes=%u\n",next,unsigned(next*sizeof(Node)));
+   return true;
+ }
+ bool nameUsed(unsigned parent,const char* candidate)const{
+   for(unsigned i=1;i<count;i++)
+     if(nodes[i].parent==parent&&!memcmp(nodes[i].name,candidate,11))return true;
+   return false;
+ }
+ // Reserve exact short names even when readdir returns a long name first.
+ // Scan only when an alias is needed; do not touch the host directory.
+ bool aliasName(unsigned parent,const char* original,char* out){
+   const char* dot=strrchr(original,'.');
+   if(dot==original)dot=nullptr;
+   char stem[9]={},ext[4]={};unsigned n=0;
+   for(const char* p=original;*p&&p!=dot&&n<8;p++){
+     unsigned c=toupper((unsigned char)*p);
+     if((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_')stem[n++]=char(c);
+   }
+   if(!n){strcpy(stem,"FILE");n=4;}
+   if(dot){unsigned e=0;for(const char* p=dot+1;*p&&e<3;p++){
+     unsigned c=toupper((unsigned char)*p);
+     if((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_')ext[e++]=char(c);
+   }}
+   DIR* scan=opendir(nodes[parent].path);if(!scan)return false;
+   bool found=false;
+   for(unsigned k=1;k<=maxNodes;k++){
+     char suffix[8],alias[13];snprintf(suffix,sizeof(suffix),"~%u",k);
+     unsigned take=min<unsigned>(n,8-strlen(suffix));
+     snprintf(alias,sizeof(alias),"%.*s%s%s%s",int(take),stem,suffix,ext[0]?".":"",ext);
+     if(!shortName(alias,out)||nameUsed(parent,out))continue;
+     rewinddir(scan);bool reserved=false;
+     while(auto* entry=readdir(scan)){
+       char exact[11];
+       if(shortName(entry->d_name,exact)&&!memcmp(exact,out,11)){reserved=true;break;}
+     }
+     if(!reserved){Serial.printf("SC044 FS ALIAS parent=%s original=%s dos=%s\n",nodes[parent].path,original,alias);found=true;break;}
+     if((k&15)==0)delay(1);
+   }
+   closedir(scan);return found;
+ }
  bool walk(unsigned parent,unsigned depth){
    if(depth>6)return false;
    DIR* d=opendir(nodes[parent].path);
@@ -225,11 +273,16 @@ class FolderDisk final : public Faux86::DiskInterface {
      const char* name=e->d_name;
      if(!strcmp(name,".")||!strcmp(name,".."))continue;
      if((parent==0&&(!strcasecmp(name,"PRISMA.TXT")||!strcasecmp(name,"PRCOVER.BMP")))||name[0]=='.'||!strcasecmp(name,"DESKTOP.INI")||!strcasecmp(name,"THUMBS.DB"))continue;
-     if(count>=maxNodes){ok=false;break;}
+     if(parent==0&&nodes[0].children>=rootSectors*16){Serial.printf("SC044 FS ERROR root entries limit=%u path=%s\n",rootSectors*16,nodes[0].path);ok=false;break;}
+     if(!growNodes()){Serial.printf("SC044 FS ERROR node allocation count=%u limit=%u path=%s\n",count,maxNodes,nodes[parent].path);ok=false;break;}
      Node& n=nodes[count];
-     if(!shortName(name,n.name)){Serial.printf("SC027 unsupported DOS 8.3 name: %s\n",name);ok=false;break;}
-     for(unsigned i=1;i<count;i++)if(nodes[i].parent==parent&&!memcmp(nodes[i].name,n.name,11)){ok=false;break;}
-     if(!ok)break;
+     if(shortName(name,n.name)){
+       if(nameUsed(parent,n.name)){Serial.printf("SC044 FS ERROR duplicate DOS name path=%s name=%s\n",nodes[parent].path,name);ok=false;break;}
+     }else if(!aliasName(parent,name,n.name)){
+       Serial.printf("SC044 FS ERROR alias path=%s name=%s\n",nodes[parent].path,name);ok=false;break;
+     }
+     const char* ext=strrchr(name,'.');
+     if(ext&&(!strcasecmp(ext,".IMG")||!strcasecmp(ext,".IMA")))Serial.printf("SC044 FS IMAGE detected parent=%s name=%s (not mounted by folder adapter)\n",nodes[parent].path,name);
      int len=snprintf(n.path,sizeof(n.path),"%s/%s",nodes[parent].path,name);
      struct stat st;
      if(len<0||len>=int(sizeof(n.path))||stat(n.path,&st)!=0){ok=false;break;}
@@ -317,7 +370,7 @@ class FolderDisk final : public Faux86::DiskInterface {
  }
 public:
  explicit FolderDisk(const char* path){
-   nodes=(Node*)ps_calloc(maxNodes,sizeof(Node));
+   if(!growNodes())return;
    fat=(uint16_t*)ps_calloc(clusters+2,sizeof(uint16_t));
    owner=(uint16_t*)ps_calloc(clusters+2,sizeof(uint16_t));
    if(!nodes||!fat||!owner||strlen(path)>=sizeof(nodes[0].path))return;
@@ -332,13 +385,16 @@ public:
      n.first=blocks?next:0;n.blocks=blocks;
      for(unsigned j=0;j<blocks;j++){owner[next]=i;fat[next]=j+1==blocks?0xffff:next+1;next++;}
    }
+   choices=(uint16_t*)ps_calloc(count,sizeof(uint16_t));
+   residentOffsets=(uint32_t*)ps_calloc(count,sizeof(uint32_t));
+   if(!choices||!residentOffsets){Serial.printf("SC044 FS ERROR index allocation count=%u\n",count);return;}
    cacheData=(uint8_t*)ps_calloc(cacheCount,cacheSize);
    chooseLaunch(path);
    if(!applyProfile(path)){Serial.println("SC035 invalid PRISMA.TXT or executable absent");return;}
    valid=true;
-   Serial.printf("SC027 FAT16 nodes=%u used_clusters=%u PSRAM_metadata=%u\n",count,next-2,unsigned(maxNodes*sizeof(Node)+4*(clusters+2)));
+   Serial.printf("SC027 FAT16 nodes=%u used_clusters=%u PSRAM_metadata=%u\n",count,next-2,unsigned(nodeCapacity*sizeof(Node)+count*6+4*(clusters+2)));
  }
- ~FolderDisk(){if(file)fclose(file);free(nodes);free(fat);free(owner);free(cacheData);free(overlay);free(resident);}
+ ~FolderDisk(){if(file)fclose(file);free(nodes);free(fat);free(owner);free(cacheData);free(overlay);free(resident);free(choices);free(residentOffsets);}
  bool primeSmallGame(uint32_t budget){
    if(!valid||resident)return false;
    uint32_t size=0;
