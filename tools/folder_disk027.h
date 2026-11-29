@@ -6,7 +6,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 class FolderDisk final : public Faux86::DiskInterface {
- static constexpr uint32_t sectorSize=512,spc=4,part=63,fatSectors=64,rootSectors=32;
+ static constexpr uint32_t sectorSize=512,spc=4,part=63,fatSectors=64,rootSectors=128;
  static constexpr uint32_t diskSectors=65536,partSectors=64*16*63-part;
  static constexpr uint32_t rootStart=part+1+2*fatSectors,dataStart=rootStart+rootSectors;
  static constexpr uint32_t clusters=(part+partSectors-dataStart)/spc;
@@ -97,11 +97,12 @@ class FolderDisk final : public Faux86::DiskInterface {
      {"CARMEN","CARMEN"},{"CARMEN","WORLD"},{"CARMEN","CARMEN2"},{"CARMEN","WITWICS"},
      {"PERSIA","PRINCE"},{"PRINCE","PRINCE"},{"STREETROD2","SR2"},{"STREETROD2","STREET2"},
      {"STREETROD2","STREET"},{"STREETROD","SR"},{"SIMCITY","SIMCITY"},{"CIVILIZATION","CIV"},
-     {"COLONIZATION","COLONIZE"},{"INCREDIBLE","TIM"},{"WOLFENSTEIN","WOLF3D"},
+     {"COLONIZATION","COLONIZE"},{"SR2PC","SR"},{"INCREDIBLE","TIM"},{"WOLFENSTEIN","WOLF3D"},
      {"DUKE","DUKE3D"},{"GRANDTHEFTAUTO","GTA"},{"COMMANDCONQUER","CNC"},
      {"UFO","UFO"},{"UFO","GEOSCAPE"}
    };
    for(const auto& a:aliases)if(strstr(folder,a.folder)&&!strcmp(stem,a.stem))rank=(rank>400?rank:400);
+   if(!strcmp(folder,"COL")&&!strcmp(stem,"COLONIZE"))rank=500;
    const char* generic[]={"START","PLAY","RUN","GAME","GO","LAUNCH"};
    for(auto* g:generic)if(!strcmp(stem,g))rank=(rank>100?rank:100);
    if(rank>0){
@@ -329,7 +330,7 @@ class FolderDisk final : public Faux86::DiskInterface {
    if(lba==part){
      b[0]=0xeb;b[1]=0x3c;b[2]=0x90;memcpy(b+3,"PRISMA27",8);
      put16(b+11,512);b[13]=spc;put16(b+14,1);b[16]=2;
-     put16(b+17,512);put16(b+19,partSectors);b[21]=0xf8;put16(b+22,fatSectors);
+     put16(b+17,rootSectors*16);put16(b+19,partSectors);b[21]=0xf8;put16(b+22,fatSectors);
      put16(b+24,63);put16(b+26,16);put32(b+28,part);b[36]=0x80;b[38]=0x29;
      put32(b+39,0x27272727);memcpy(b+43,"PRISMA     ",11);memcpy(b+54,"FAT16   ",8);
      b[510]=0x55;b[511]=0xaa;return true;
