@@ -22,6 +22,6 @@ rep('        RetroUI::console(d,138,116,6,0);','        char folder[240]={};cata
 rep('        RetroUI::center(d,240,246,m.title1,2,0xffff);\n        RetroUI::center(d,240,268,m.title2,2,0xffff);','        if(cm.title[0]){char line[34];snprintf(line,sizeof(line),"%.33s",cm.title);RetroUI::center(d,240,246,line,2,0xffff);if(strlen(cm.title)>33)RetroUI::center(d,240,268,cm.title+33,1,0xffff);}\n        else{RetroUI::center(d,240,246,m.title1,2,0xffff);RetroUI::center(d,240,268,m.title2,2,0xffff);}')
 rep('snprintf(meta,sizeof(meta),"%s / %s",m.year,m.maker);','snprintf(meta,sizeof(meta),"%.12s / %.42s",cm.year[0]?cm.year:m.year,cm.company[0]?cm.company:m.maker);')
 rep('        RetroUI::center(d,240,320,m.desc1,1,0xffff);\n        RetroUI::center(d,240,336,m.desc2,1,0xffff);','        if(cm.description[0]){for(unsigned j=0;j<3&&j*60<strlen(cm.description);j++){char line[61];snprintf(line,sizeof(line),"%.60s",cm.description+j*60);RetroUI::center(d,240,310+j*14,line,1,0xffff);}}\n        else{RetroUI::center(d,240,320,m.desc1,1,0xffff);RetroUI::center(d,240,336,m.desc2,1,0xffff);}')
-p.write_text(s.replace("SC039-DOS","SC040-DOS"))
-p=src/"retro_ui.h";p.write_text(p.read_text().replace("SC039","SC040"))
+p.write_text(s.replace("SC039-DOS","SC041-DOS"))
+p=src/"retro_ui.h";p.write_text(p.read_text().replace("SC039","SC041"))
 print("SC040: catalog metadata, cover, AP session lifecycle")
