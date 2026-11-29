@@ -6,8 +6,10 @@
 #include <esp_attr.h>
 #include <stdarg.h>
 namespace {
-constexpr unsigned DB_CAP=16384,DB_MAX=1024*1024,DB_MAGIC=0x44423042;
+constexpr unsigned DB_CAP=65536,DB_MAX=4*1024*1024,DB_MAGIC=0x44423042;
 RTC_NOINIT_ATTR uint32_t dbRetained;
+RTC_NOINIT_ATTR uint32_t dbBoot;
+uint32_t dbSeq=0;
 portMUX_TYPE dbMux=portMUX_INITIALIZER_UNLOCKED;
 char* dbBuf=nullptr;
 unsigned dbHead=0,dbCount=0,dbDropped=0;
@@ -22,6 +24,7 @@ bool debug042Set(bool on){
       dbFull=false;dbError=false;dbRetained=DB_MAGIC;
       __atomic_store_n(&dbOn,true,__ATOMIC_RELAXED);
       debug042Log("DEBUG CAPTURE ENABLED");
+      debug042Logf("SC043 CAPTURE boot=%u reset=%d heap=%u psram=%u buffer=%u limit=%u",dbBoot,(int)esp_reset_reason(),ESP.getFreeHeap(),ESP.getFreePsram(),DB_CAP,DB_MAX);
     }else{
       debug042Log("DEBUG CAPTURE DISABLED");
       __atomic_store_n(&dbOn,false,__ATOMIC_RELAXED);dbRetained=0;
@@ -31,14 +34,17 @@ bool debug042Set(bool on){
 }
 void debug042Init(){
     auto reason=esp_reset_reason();
-    if(reason==ESP_RST_POWERON||reason==ESP_RST_BROWNOUT)dbRetained=0;
+    if(reason==ESP_RST_POWERON||reason==ESP_RST_BROWNOUT){dbRetained=0;dbBoot=0;}
+    if(dbRetained!=DB_MAGIC)dbBoot=0;
+    ++dbBoot;
     if(dbRetained==DB_MAGIC)debug042Set(true);
-    debug042Logf("SC042 BOOT reset=%d cpu_mhz=%u heap=%u psram=%u",(int)reason,getCpuFrequencyMhz(),ESP.getFreeHeap(),ESP.getFreePsram());
+    debug042Logf("SC043 BOOT reset=%d cpu_mhz=%u heap=%u psram=%u",(int)reason,getCpuFrequencyMhz(),ESP.getFreeHeap(),ESP.getFreePsram());
 }
 void debug042Log(const char* text){
     if(!debug042Enabled()||!text)return;
-    char line[352];
-    int n=snprintf(line,sizeof(line),"[%lu] %.320s",(unsigned long)millis(),text);
+    char line[384];
+    unsigned seq=__atomic_add_fetch(&dbSeq,1,__ATOMIC_RELAXED);
+    int n=snprintf(line,sizeof(line),"[%lu] boot=%u seq=%u %.320s",(unsigned long)millis(),dbBoot,seq,text);
     if(n<0)return;unsigned len=min<unsigned>(n,sizeof(line)-2);
     while(len&&(line[len-1]=='\r'||line[len-1]=='\n'))--len;
     line[len++]='\n';
@@ -61,15 +67,15 @@ bool debug042Full(){return dbFull;}
 bool debug042WriteError(){return dbError;}
 void debug042Flush(bool force){
     if(!dbBuf||!debug042Pending()||dbFull)return;
-    if(!force&&millis()-dbLast<5000)return;
+    if(!force&&millis()-dbLast<3000&&debug042Pending()<DB_CAP/2)return;
     if(__atomic_exchange_n(&dbBusy,true,__ATOMIC_ACQUIRE))return;
-    dbLast=millis();
+    dbLast=millis();uint32_t started=micros();unsigned flushed=0;
     struct stat st;size_t size=stat(debug042Path,&st)==0?size_t(st.st_size):0;
     FILE* f=size<DB_MAX?fopen(debug042Path,"ab"):nullptr;
     if(size>=DB_MAX){dbFull=true;__atomic_store_n(&dbOn,false,__ATOMIC_RELAXED);dbRetained=0;}
     else if(!f)dbError=true;
     else{
-      char chunk[1024];unsigned budget=force?DB_CAP:8192;
+      char chunk[2048];unsigned budget=force?DB_CAP:16384;
       while(budget&&size<DB_MAX){
         portENTER_CRITICAL(&dbMux);
         unsigned n=min<unsigned>(dbCount,min<unsigned>(sizeof(chunk),min<unsigned>(budget,DB_MAX-size)));
@@ -80,12 +86,13 @@ void debug042Flush(bool force){
         size_t wrote=fwrite(chunk,1,n,f);
         if(fflush(f)!=0||wrote!=n){dbError=true;break;}
         portENTER_CRITICAL(&dbMux);dbHead=(dbHead+n)%DB_CAP;dbCount-=n;portEXIT_CRITICAL(&dbMux);
-        size+=n;budget-=n;
+        size+=n;budget-=n;flushed+=n;
       }
       if(fclose(f)!=0)dbError=true;
       if(size>=DB_MAX){dbFull=true;__atomic_store_n(&dbOn,false,__ATOMIC_RELAXED);dbRetained=0;}
     }
     __atomic_store_n(&dbBusy,false,__ATOMIC_RELEASE);
+    if(flushed)debug042Logf("SC043 LOG FLUSH bytes=%u us=%u pending=%u dropped=%u error=%d",flushed,micros()-started,debug042Pending(),debug042Dropped(),dbError);
 }
 bool debug042Clear(){
     if(debug042Enabled()||__atomic_load_n(&dbBusy,__ATOMIC_ACQUIRE))return false;
