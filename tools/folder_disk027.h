@@ -224,7 +224,7 @@ class FolderDisk final : public Faux86::DiskInterface {
    while(auto* e=readdir(d)){
      const char* name=e->d_name;
      if(!strcmp(name,".")||!strcmp(name,".."))continue;
-     if((parent==0&&!strcasecmp(name,"PRISMA.TXT"))||name[0]=='.'||!strcasecmp(name,"DESKTOP.INI")||!strcasecmp(name,"THUMBS.DB"))continue;
+     if((parent==0&&(!strcasecmp(name,"PRISMA.TXT")||!strcasecmp(name,"PRCOVER.BMP")))||name[0]=='.'||!strcasecmp(name,"DESKTOP.INI")||!strcasecmp(name,"THUMBS.DB"))continue;
      if(count>=maxNodes){ok=false;break;}
      Node& n=nodes[count];
      if(!shortName(name,n.name)){Serial.printf("SC027 unsupported DOS 8.3 name: %s\n",name);ok=false;break;}
