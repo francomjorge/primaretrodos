@@ -35,7 +35,7 @@ class FolderDisk final : public Faux86::DiskInterface {
  unsigned overlayUsed=0;
  bool overlayFailed=false;
  char launch[13]={};
- bool carmen=false,pad=false,configured=false;
+ bool carmen=false,pad=false,configured=false,classic071=false;
  uint16_t choices[maxNodes]={};
  unsigned choiceCount=0;
  int autoChoice=-1;
@@ -148,7 +148,7 @@ class FolderDisk final : public Faux86::DiskInterface {
    char buf[1025];size_t got=fread(buf,1,size_t(st.st_size),f);fclose(f);
    if(got!=size_t(st.st_size)||memchr(buf,0,got))return false;
    buf[got]=0;
-   char exec[110]={};bool hasControl=false;
+   char exec[110]={};bool hasControl=false,hasEmulator=false;
    char* save=nullptr;
    for(char* line=strtok_r(buf,"\r\n",&save);line;line=strtok_r(nullptr,"\r\n",&save)){
      while(*line==' '||*line=='\t')++line;
@@ -171,9 +171,16 @@ class FolderDisk final : public Faux86::DiskInterface {
        else if(!strcasecmp(value,"MOUSE")){carmen=false;pad=false;}
        else return false;
        hasControl=true;
+     }else if(!strncasecmp(line,"EMULATOR=",9)&&!hasEmulator){
+       const char* value=line+9;
+       if(!strcasecmp(value,"CLASSIC071"))classic071=true;
+       else if(!strcasecmp(value,"CURRENT"))classic071=false;
+       else return false;
+       hasEmulator=true;
      }else return false;
    }
-   if(!exec[0])return false;
+   Serial.printf("SC038 EMULATOR=%s\n",classic071?"CLASSIC071":"CURRENT");
+   if(!exec[0])return hasEmulator||hasControl;
    for(unsigned i=0;i<choiceCount;i++){
      char dir[96],cmd[13],candidate[110];
      if(!commandParts(choices[i],dir,sizeof(dir),cmd))continue;
@@ -366,6 +373,7 @@ public:
  bool isCarmen()const{return carmen;}
  bool usePad()const{return pad;}
  bool hasProfile()const{return configured;}
+ bool useClassic071()const{return classic071;}
  bool isValid() override{return valid;}
  uint64_t getSize() override{return uint64_t(diskSectors)*512;}
  uint64_t seek(uint64_t n) override{pos=min<uint64_t>(n,getSize());return pos;}
