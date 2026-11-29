@@ -34,6 +34,8 @@ virtual int write(const uint8_t*,unsigned)=0;
 int main(int argc,char**argv){
  FolderDisk disk(argv[1]);
  if(!disk.isValid())return 1;
+ if(argc==3&&!strcmp(argv[2],"CLASSIC071"))return disk.useClassic071()?0:19;
+ if(argc==3&&!strcmp(argv[2],"CURRENT"))return !disk.useClassic071()?0:20;
  if(argc==5){
    if(disk.launchCount()!=unsigned(atoi(argv[4])))return 11;
    int idx=disk.automaticChoice();
@@ -93,6 +95,13 @@ int main(int argc,char**argv){
     (unknown/"PRISMA.TXT").write_text("EXEC=ABSENT.EXE\n")
     assert subprocess.run([str(d/"test"),str(unknown),str(img)]).returncode==1
     (unknown/"PRISMA.TXT").write_text("EXEC=../TWO.EXE\n")
+    assert subprocess.run([str(d/"test"),str(unknown),str(img)]).returncode==1
+    (unknown/"PRISMA.TXT").write_text("EMULATOR=CLASSIC071\n")
+    subprocess.run([str(d/"test"),str(unknown),"CLASSIC071"],check=True)
+    (unknown/"PRISMA.TXT").write_text("EMULATOR=CURRENT\nEXEC=TWO.EXE\n")
+    subprocess.run([str(d/"test"),str(unknown),"CURRENT"],check=True)
+    subprocess.run([str(d/"test"),str(unknown),"\\","TWO.EXE","2"],check=True)
+    (unknown/"PRISMA.TXT").write_text("EMULATOR=INVALID\n")
     assert subprocess.run([str(d/"test"),str(unknown),str(img)]).returncode==1
     (g/"LONGFILENAME.TXT").touch()
     assert subprocess.run([str(d/"test"),str(g),str(img)]).returncode==1
