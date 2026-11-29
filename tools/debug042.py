@@ -69,6 +69,6 @@ s=rep(s,'void loop(){\n  if(!dosActive&&!runtimeActive)adminNetworkTick();','voi
 s=rep(s,'    adminNetworkStop(false);\n    menuCanvas.release();\n    dosActive=dos_start_image(lcd,path);','    debug042Logf("LAUNCH DOS path=%s heap=%u psram=%u",path,ESP.getFreeHeap(),ESP.getFreePsram());\n    debug042Flush(true);\n    adminNetworkStop(false);\n    menuCanvas.release();\n    dosActive=dos_start_image(lcd,path);\n    debug042Logf("DOS startup result=%d",dosActive);debug042Flush(true);')
 s=rep(s,'              adminNetworkStop(false);menuCanvas.release();scumm_start(lcd);','              debug042Logf("LAUNCH SCUMMVM id=%s heap=%u psram=%u",prisma_selected_id(),ESP.getFreeHeap(),ESP.getFreePsram());debug042Flush(true);\n              adminNetworkStop(false);menuCanvas.release();scumm_start(lcd);')
 s=s.replace('ESP.restart();','{debug042Flush(true);ESP.restart();}')
-p.write_text(s.replace("SC041-DOS","SC044B-DOS"))
-p=src/"retro_ui.h";p.write_text(p.read_text().replace("SC041","SC044B"))
+p.write_text(s.replace("SC041-DOS","SC044C-DOS"))
+p=src/"retro_ui.h";p.write_text(p.read_text().replace("SC041","SC044C"))
 print("SC042: DOS metrics, console startup and errors, SCUMM metrics, launch and reset records")

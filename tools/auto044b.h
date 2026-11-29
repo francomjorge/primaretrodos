@@ -6,10 +6,44 @@ static unsigned ai=0,ad=90,an=0;
 static char arun[32]={},aphase='F',aitem[260]={};
 static bool aboot=false,arunning=false,auploadTried=false,aretry=false;
 static uint32_t astart=0;
+// Internal NVS guard is committed before launch, and a failed SD write
+// leaves it halted. No reboot-driven retry of a permanently failing SD.
+struct AGuard {char run[32];uint32_t index,total,seconds;char phase;};
+static bool aGuardWrite(unsigned i,char phase){
+    AGuard g={};snprintf(g.run,sizeof(g.run),"%s",arun);g.index=i;g.total=an;g.seconds=ad;g.phase=phase;
+    Preferences p;if(!p.begin("prisma-auto",false))return false;
+    bool ok=p.putBytes("guard",&g,sizeof(g))==sizeof(g);p.end();return ok;
+}
+static bool aGuardRead(AGuard& g){
+    Preferences p;if(!p.begin("prisma-auto",true))return false;
+    bool ok=p.getBytesLength("guard")==sizeof(g)&&p.getBytes("guard",&g,sizeof(g))==sizeof(g);p.end();
+    return ok&&g.run[0]&&memchr(g.run,0,sizeof(g.run))&&g.total<=300&&g.index<=g.total&&g.seconds>=30&&g.seconds<=180&&strchr("RPFH",g.phase)&&g.phase;
+}
+static bool aSync(FILE* f){return fflush(f)==0&&fsync(fileno(f))==0;}
+static void aHalt(){
+    aGuardWrite(ai,'H');aphase='H';arunning=false;
+    debug042Log("SC044C AUTO HALTED: checkpoint or SD write failure");debug042Set(false);
+    adminOffMagic=0;adminBootChecked=false;adminMode=false;
+}
+static bool aAlreadyResult(){
+    FILE* f=fopen(ac,"rb");if(!f)return false;
+    char prefix[64],line[700];snprintf(prefix,sizeof(prefix),"%s,%u,",arun,ai);
+    bool found=false;
+    while(fgets(line,sizeof(line),f))if(strchr(line,'\n')&&!strncmp(line,prefix,strlen(prefix))){found=true;break;}
+    fclose(f);return found;
+}
+static bool aUploadAllowed(bool manual){
+    Preferences p;if(!p.begin("prisma-auto",false))return false;
+    // At most one automatic upload attempt per session across hard resets.
+    // Explicit web retry is allowed even if the previous upload was interrupted.
+    bool ok=(manual||p.getString("upload","")!=arun)&&p.putString("upload",arun)>0;
+    p.end();return ok;
+}
 static bool aSave(unsigned i,char phase){
     FILE* f=fopen(as,"ab");if(!f)return false;
-    bool ok=fprintf(f,"%s %u %c %u %u\n",arun,i,phase,ad,an)>0&&fflush(f)==0;
+    bool ok=fprintf(f,"\n%s %u %c %u %u\n",arun,i,phase,ad,an)>0&&aSync(f);
     if(fclose(f)!=0)ok=false;
+    if(ok)ok=aGuardWrite(i,phase);
     if(ok){ai=i;aphase=phase;}return ok;
 }
 static bool aLoad(){
@@ -31,10 +65,13 @@ static bool aItem(unsigned i,char* out,size_t cap){
     fclose(f);return ok;
 }
 static bool aResult(const char* result,unsigned ms){
+    if(aAlreadyResult())return true;
     FILE* f=fopen(ac,"ab");if(!f)return false;
+    // Separate a possibly torn last row from the next complete record.
+    if(fputc('\n',f)==EOF){fclose(f);return false;}
     bool ok=fprintf(f,"%s,%u,%c,\"",arun,ai,aitem[0])>0;
     for(const char* p=aitem+2;ok&&*p;p++){if(*p=='"')ok=fputc('"',f)!=EOF;if(ok)ok=fputc(*p,f)!=EOF;}
-    if(ok)ok=fprintf(f,"\",%s,%u,%u\n",result,ms,(unsigned)esp_reset_reason())>0&&fflush(f)==0;
+    if(ok)ok=fprintf(f,"\",%s,%u,%u\n",result,ms,(unsigned)esp_reset_reason())>0&&aSync(f);
     if(fclose(f)!=0)ok=false;
     debug042Logf("SC044B AUTO RESULT index=%u status=%s ms=%u path=%s",ai,result,ms,aitem+2);
     debug042Flush(true);
@@ -61,18 +98,21 @@ static bool aScanDOS(FILE* f,const char* root,bool categories){
     closedir(dir);return ok;
 }
 static bool aStart(unsigned seconds){
-    if(arunning||aphase!='F'||!mountLibrarySD())return false;
+    if(arunning||(aphase!='F'&&aphase!='H')||!mountLibrarySD())return false;
     if(seconds!=30&&seconds!=90&&seconds!=180)return false;
     ad=seconds;an=0;ai=0;
-    snprintf(arun,sizeof(arun),"SC044B-%08lx-%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+    snprintf(arun,sizeof(arun),"SC044C-%08lx-%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
     FILE* f=fopen("/sd/PRISMA-AUTO.QTMP","wb");if(!f)return false;
     bool ok=aScanDOS(f,"/sd/DOS",true);
     scanSD();
     if(ok)ok=aQueueLine(f,'F',"monkey");
     for(unsigned j=0;ok&&j<sdCount;j++)ok=aQueueLine(f,'S',sdGames[j].folder);
     if(sdTruncated)ok=false;
-    if(fflush(f)!=0)ok=false;if(fclose(f)!=0)ok=false;
+    if(!aSync(f))ok=false;if(fclose(f)!=0)ok=false;
     if(!ok||!an){remove("/sd/PRISMA-AUTO.QTMP");return false;}
+    // Disable recovery of the previous run before replacing its files.
+    if(!aGuardWrite(0,'H'))return false;
+    aphase='H';
     debug042Set(false);
     // Keep one prior manual/automatic log locally; new run starts clean.
     remove("/sd/PRISMA-DEBUG-PREV.LOG");rename(debug042Path,"/sd/PRISMA-DEBUG-PREV.LOG");
@@ -80,7 +120,7 @@ static bool aStart(unsigned seconds){
     remove(aq);if(rename("/sd/PRISMA-AUTO.QTMP",aq)!=0)return false;
     f=fopen(ac,"wb");if(!f)return false;
     ok=fputs("run,index,engine,path,result,elapsed_ms,boot_reset\n",f)>=0;
-    if(fclose(f)!=0)ok=false;if(!ok)return false;
+    if(!aSync(f))ok=false;if(fclose(f)!=0)ok=false;if(!ok)return false;
     remove(as);remove(at);remove("/sd/PRISMA-AUTO.UPLOADED");
     remove("/sd/PRISMA-AUTO.STOP");
     if(!aSave(0,'R'))return false;
@@ -88,36 +128,46 @@ static bool aStart(unsigned seconds){
     aboot=true;auploadTried=false;return true;
 }
 static void aFinish(){
-    if(!aSave(an,'F'))return;
+    if(!aSave(an,'F')){aHalt();homeUI();return;}
     debug042Logf("SC044B AUTO FINISH run=%s count=%u dropped=%u full=%d error=%d",arun,an,debug042Dropped(),debug042Full(),debug042WriteError());
     debug042Set(false);
-    FILE* f=fopen(at,"wb");if(f){fprintf(f,"Run: %s\nEntries: %u\nDuration limit: %u s\nResults: PRISMA-AUTO.CSV\nRuntime video/CPU observations are not a playability test.\n",arun,an,ad);fclose(f);}
+    FILE* f=fopen(at,"wb");if(f){fprintf(f,"Run: %s\nEntries: %u\nDuration limit: %u s\nResults: PRISMA-AUTO.CSV\nRuntime video/CPU observations are not a playability test.\n",arun,an,ad);aSync(f);fclose(f);}
     adminOffMagic=0;adminBootChecked=false;adminMode=false;homeUI();
 }
 static void aRestart(const char* result){
     if(!aResult(result,millis()-astart)||!aSave(ai+1,'R')){
       // Stop instead of risking an infinite reboot loop on a failing SD.
-      arunning=false;aphase='F';debug042Log("SC044B AUTO STATE WRITE FAILED");debug042Set(false);
+      aHalt();
     }
     if(dosActive)dos_restart_home();else {debug042Flush(true);ESP.restart();}
 }
 static void aStatus(char* b,size_t cap){
-    snprintf(b,cap,"{\"run\":\"%s\",\"index\":%u,\"total\":%u,\"active\":%s,\"uploaded\":%s}",arun,ai,an,aphase!='F'?"true":"false",autoUploadDone(arun)?"true":"false");
+    snprintf(b,cap,"{\"run\":\"%s\",\"index\":%u,\"total\":%u,\"active\":%s,\"halted\":%s,\"uploaded\":%s}",arun,ai,an,(aphase=='R'||aphase=='P')?"true":"false",aphase=='H'?"true":"false",autoUploadDone(arun)?"true":"false");
 }
 static bool aRetry(){if(aphase!='F'||!arun[0])return false;aretry=true;return true;}
 static bool aTick(){
     if(!aboot){
       aboot=true;if(!mountLibrarySD())return false;
       autoUploadImport();
-      if(aLoad()&&aphase=='P'){
-        if(!aItem(ai,aitem,sizeof(aitem))||!aResult("RESET_OR_POWER_LOSS",0)||!aSave(ai+1,'R')){aphase='F';return false;}
+      bool loaded=aLoad();AGuard g={};bool guarded=aGuardRead(g);
+      if(guarded){
+        if(!loaded||strcmp(g.run,arun)||g.total!=an||g.seconds!=ad||g.phase=='H'){
+          snprintf(arun,sizeof(arun),"%s",g.run);ai=g.index;an=g.total;ad=g.seconds;aHalt();return false;
+        }
+        // SD is written first. Never move backwards if it has a newer checkpoint.
+        if(g.index>ai){aHalt();return false;}
+        if(g.index==ai&&g.phase=='P'&&aphase=='R')aphase='P';
       }
-      if(aphase!='F')debug042Set(true);
+      if(aphase=='P'){
+        if(!aItem(ai,aitem,sizeof(aitem))||!aResult("RESET_OR_POWER_LOSS",0)||!aSave(ai+1,'R')){aHalt();return false;}
+      }
+      if(aphase!='F'&&aphase!='H')debug042Set(true);
     }
+    if(aphase=='H')return false;
     if(aphase=='F'){
       if(arun[0]&&(!auploadTried||aretry)&&!autoUploadDone(arun)&&!dosActive&&!runtimeActive){
-        auploadTried=true;aretry=false;
-        if(autoUploadConfigured()){
+        bool manual=aretry;auploadTried=true;aretry=false;
+        if(autoUploadConfigured()&&aUploadAllowed(manual)){
           adminNetworkStop(false);autoUploadRun(arun);adminBootChecked=false;adminOffMagic=0;
         }
       }
@@ -136,7 +186,7 @@ static bool aTick(){
     if(ai>=an){aFinish();return true;}
     struct stat st;
     if(stat("/sd/PRISMA-AUTO.STOP",&st)==0){remove("/sd/PRISMA-AUTO.STOP");aFinish();return true;}
-    if(!aItem(ai,aitem,sizeof(aitem))||!aSave(ai,'P')){aphase='F';debug042Set(false);return false;}
+    if(!aItem(ai,aitem,sizeof(aitem))||!aSave(ai,'P')){aHalt();return false;}
     adminMode=false;adminNetworkStop(false);
     debug042Set(true);
     debug042Logf("SC044B AUTO TEST index=%u total=%u path=%s",ai,an,aitem+2);debug042Flush(true);

@@ -88,6 +88,7 @@ void debug042Flush(bool force){
         portENTER_CRITICAL(&dbMux);dbHead=(dbHead+n)%DB_CAP;dbCount-=n;portEXIT_CRITICAL(&dbMux);
         size+=n;budget-=n;flushed+=n;
       }
+      if(fsync(fileno(f))!=0)dbError=true;
       if(fclose(f)!=0)dbError=true;
       if(size>=DB_MAX){dbFull=true;__atomic_store_n(&dbOn,false,__ATOMIC_RELAXED);dbRetained=0;}
     }
