@@ -26,16 +26,32 @@ a=rep(a,"case VGA_MODE_GRAPHICS_4BPP:",r'''case VGA_MODE_GRAPHICS_4BPP:
         if(vga_attrd[0x10]&128)index=(index&0xcf)|((vga_attrd[0x14]&3)<<4);
         colors[i]=vgaColor[index];
       }
+      // Decode each planar byte once, then replicate native pixels.
       for(unsigned dy=start_y;dy<=end_y;dy++){
         unsigned sy=dy/yscanpixels;
         uint16_t* dst=vga_framebuffer+dy*VGA_FRAMEBUFFER_WIDTH;
-        for(unsigned dx=start_x;dx<=end_x;dx++){
+        if(dy>start_y&&sy==(dy-1)/yscanpixels){
+          memcpy(dst+start_x,dst-VGA_FRAMEBUFFER_WIDTH+start_x,(end_x-start_x+1)*sizeof(uint16_t));
+          continue;
+        }
+        unsigned lastAddr=65536;
+        uint8_t planes[4]={};
+        for(unsigned dx=start_x;dx<=end_x;){
           unsigned sx=dx/xscanpixels;
-          if(sx>=nativeWidth){dst[dx]=0;continue;}
-          unsigned addr=(startaddr+sy*xstride+sx/8)&65535;
-          unsigned bit=7-(sx&7),idx=0;
-          for(unsigned plane=0;plane<4;plane++)idx|=((vga_RAM[plane][addr]>>bit)&1)<<plane;
-          dst[dx]=colors[idx];
+          unsigned stop=(sx+1)*xscanpixels;
+          if(stop>end_x+1)stop=end_x+1;
+          uint16_t color=0;
+          if(sx<nativeWidth){
+            unsigned addr=(startaddr+sy*xstride+sx/8)&65535;
+            if(addr!=lastAddr){
+              for(unsigned plane=0;plane<4;plane++)planes[plane]=vga_RAM[plane][addr];
+              lastAddr=addr;
+            }
+            unsigned bit=7-(sx&7),idx=0;
+            for(unsigned plane=0;plane<4;plane++)idx|=((planes[plane]>>bit)&1)<<plane;
+            color=colors[idx];
+          }
+          while(dx<stop)dst[dx++]=color;
         }
       }
       break;
