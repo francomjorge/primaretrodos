@@ -177,10 +177,12 @@ class FolderDisk final : public Faux86::DiskInterface {
        else if(!strcasecmp(value,"CURRENT"))classic071=false;
        else return false;
        hasEmulator=true;
+     }else if(!strncasecmp(line,"TITLE=",6)||!strncasecmp(line,"YEAR=",5)||!strncasecmp(line,"COMPANY=",8)||!strncasecmp(line,"DESCRIPTION=",12)||!strncasecmp(line,"IMAGE=",6)){
+       // Launcher metadata, not a DOS execution option.
      }else return false;
    }
    Serial.printf("SC038 EMULATOR=%s\n",classic071?"CLASSIC071":"CURRENT");
-   if(!exec[0])return hasEmulator||hasControl;
+   if(!exec[0])return true;
    for(unsigned i=0;i<choiceCount;i++){
      char dir[96],cmd[13],candidate[110];
      if(!commandParts(choices[i],dir,sizeof(dir),cmd))continue;
