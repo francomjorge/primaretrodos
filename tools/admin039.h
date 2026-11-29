@@ -1,0 +1,221 @@
+#pragma once
+// Included by main.cpp after mountLibrarySD(). Admin and emulators are mutually exclusive.
+#include <WiFi.h>
+#include <WebServer.h>
+#include <esp_system.h>
+#include <errno.h>
+#include <unistd.h>
+#include "admin_page039.h"
+static WebServer* adminHttp=nullptr;
+static bool adminMode=false,adminExitHeld=false;
+static String adminSSID,adminPass,adminToken,adminIP;
+static FILE* adminUpload=nullptr;
+static String adminTmp,adminDest,adminUploadError;
+static bool adminUploadReady=false;
+static unsigned adminUploadCount=0;
+
+static bool adminPath(const String& rel,String& full,bool rootOK=false){
+    if(!rel.length()||rel[0]!='/'||rel.length()>220)return false;
+    if(rel=="/"){if(!rootOK)return false;full="/sd";return true;}
+    if(rel.endsWith("/"))return false;
+    unsigned start=1;
+    for(unsigned i=1;i<=rel.length();i++){
+      if(i==rel.length()||rel[i]=='/'){
+        String n=rel.substring(start,i);
+        if(!n.length()||n=="."||n==".."||n.endsWith(".")||n.endsWith(" ")||n.startsWith(" "))return false;
+        start=i+1;
+      }else{
+        unsigned char c=rel[i];
+        if(c<32||c==127||strchr("\\:*?\"<>|",c))return false;
+      }
+    }
+    full="/sd"+rel;return true;
+}
+static bool adminExists(const String& p){struct stat st;return stat(p.c_str(),&st)==0;}
+static bool adminDir(const String& p){struct stat st;return stat(p.c_str(),&st)==0&&S_ISDIR(st.st_mode);}
+static bool adminReserved(const String& p){
+    String n=p.substring(p.lastIndexOf('/')+1);n.toLowerCase();return n.startsWith(".prisma-");
+}
+static bool adminWriteOK(){return adminHttp->hasArg("token")&&adminHttp->arg("token")==adminToken;}
+static void adminError(int code,const String& msg){adminHttp->send(code,"text/plain; charset=utf-8",msg);}
+static String adminJson(const char* p){
+    String s="\"";
+    for(;*p;p++){unsigned char c=*p;if(c=='"'||c=='\\'){s+='\\';s+=char(c);}else if(c<32){char hex[7];snprintf(hex,sizeof(hex),"\\u%04x",unsigned(c));s+=hex;}else s+=char(c);}
+    s+='"';return s;
+}
+static String adminRandom(){char s[17];snprintf(s,sizeof(s),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());return String(s);}
+static String adminTemp(const String& dest,const char* ext){
+    return dest.substring(0,dest.lastIndexOf('/')+1)+".prisma-"+adminRandom()+ext;
+}
+static bool adminClose(FILE*& f){
+    if(!f)return false;
+    bool ok=fflush(f)==0;
+    if(fclose(f)!=0)ok=false;
+    f=nullptr;return ok;
+}
+static void adminCleanup(){
+    if(adminUpload){fclose(adminUpload);adminUpload=nullptr;}
+    if(adminTmp.length())unlink(adminTmp.c_str());
+    adminTmp="";adminDest="";adminUploadReady=false;
+}
+static void adminList(){
+    String p;
+    if(!adminPath(adminHttp->arg("path"),p,true)){adminError(400,"Ruta invalida");return;}
+    DIR* d=opendir(p.c_str());if(!d){adminError(404,"Carpeta no disponible");return;}
+    adminHttp->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    adminHttp->send(200,"application/json; charset=utf-8","");
+    adminHttp->sendContent("[");
+    bool first=true;
+    while(auto* e=readdir(d)){
+      if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+      String child=p+"/"+e->d_name;struct stat st;
+      if(stat(child.c_str(),&st)!=0)continue;
+      if(!first)adminHttp->sendContent(",");first=false;
+      char size[40];snprintf(size,sizeof(size),"%llu",(unsigned long long)st.st_size);
+      adminHttp->sendContent("{\"name\":"+adminJson(e->d_name)+",\"dir\":"+(S_ISDIR(st.st_mode)?"true":"false")+",\"size\":"+size+"}");
+      delay(0);
+    }
+    closedir(d);adminHttp->sendContent("]");adminHttp->sendContent("");
+}
+static bool adminTextPath(const String& p){
+    String q=p;q.toLowerCase();return q.endsWith(".txt")||q.endsWith(".ini")||q.endsWith(".cfg")||q.endsWith(".bat")||q.endsWith(".conf");
+}
+static unsigned adminTextLimit(const String& p){String q=p;q.toLowerCase();return q.endsWith("/prisma.txt")?1024:16384;}
+static void adminReadText(){
+    String p;
+    if(!adminPath(adminHttp->arg("path"),p)||!adminTextPath(p)){adminError(400,"Archivo de texto invalido");return;}
+    struct stat st;if(stat(p.c_str(),&st)!=0){adminError(404,"No existe");return;}
+    if(!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>adminTextLimit(p)){adminError(413,"Archivo demasiado grande");return;}
+    FILE* f=fopen(p.c_str(),"rb");if(!f){adminError(500,"No se pudo abrir");return;}
+    size_t len=st.st_size;char* b=(char*)malloc(len+1);
+    if(!b){fclose(f);adminError(503,"Memoria insuficiente");return;}
+    size_t got=fread(b,1,len,f);fclose(f);b[got]=0;
+    if(got!=len||memchr(b,0,got)){free(b);adminError(400,"No es texto valido");return;}
+    adminHttp->send(200,"text/plain; charset=utf-8",String(b));free(b);
+}
+static void adminSaveText(){
+    String p;
+    if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+    if(!adminPath(adminHttp->arg("path"),p)||!adminTextPath(p)||adminReserved(p)){adminError(400,"Archivo de texto invalido");return;}
+    if(!adminHttp->hasArg("plain")){adminError(400,"Falta contenido");return;}
+    String body=adminHttp->arg("plain");
+    if(body.length()>adminTextLimit(p)){adminError(413,"Texto demasiado grande");return;}
+    if(adminDir(p)){adminError(409,"Es una carpeta");return;}
+    String tmp=adminTemp(p,".tmp"),bak=adminTemp(p,".bak");
+    if(adminExists(tmp)||adminExists(bak)){adminError(409,"Reintentar");return;}
+    FILE* f=fopen(tmp.c_str(),"wb");if(!f){adminError(500,"No se pudo crear temporal");return;}
+    bool ok=fwrite(body.c_str(),1,body.length(),f)==body.length();
+    if(!adminClose(f))ok=false;
+    if(!ok){unlink(tmp.c_str());adminError(507,"Error escribiendo SD");return;}
+    bool old=adminExists(p);
+    if(old&&rename(p.c_str(),bak.c_str())!=0){unlink(tmp.c_str());adminError(500,"No se pudo respaldar");return;}
+    if(rename(tmp.c_str(),p.c_str())!=0){
+      bool restored=!old||rename(bak.c_str(),p.c_str())==0;unlink(tmp.c_str());
+      adminError(500,restored?"Error guardando; original conservado":"Error guardando; recuperar respaldo "+bak);return;
+    }
+    if(old)unlink(bak.c_str());
+    Serial.printf("SC039 SD saved %s bytes=%u\n",p.c_str(),body.length());
+    adminHttp->send(200,"text/plain","OK");
+}
+static void adminUploadChunk(){
+    HTTPUpload& u=adminHttp->upload();
+    if(u.status==UPLOAD_FILE_START){
+      if(adminUploadCount++){adminCleanup();adminUploadError="Solo un archivo por solicitud";return;}
+      adminCleanup();adminUploadError="";
+      String base=adminHttp->arg("dir"),folder;
+      if(!adminWriteOK()){adminUploadError="Sesion invalida";return;}
+      if(!adminPath(base,folder,true)||!adminDir(folder)||!u.filename.length()||u.filename.indexOf('/')>=0||u.filename.indexOf('\\')>=0){adminUploadError="Ruta invalida";return;}
+      if(!adminPath((base=="/"?String(""):base)+"/"+u.filename,adminDest)||adminReserved(adminDest)){adminUploadError="Nombre invalido";return;}
+      if(adminExists(adminDest)){adminUploadError="Ya existe; no se sobrescribe";return;}
+      adminTmp=adminTemp(adminDest,".tmp");
+      if(adminExists(adminTmp)){adminUploadError="Reintentar";adminTmp="";return;}
+      adminUpload=fopen(adminTmp.c_str(),"wb");if(!adminUpload)adminUploadError="No se pudo crear temporal";
+    }else if(u.status==UPLOAD_FILE_WRITE){
+      if(adminUpload&&fwrite(u.buf,1,u.currentSize,adminUpload)!=u.currentSize){
+        adminCleanup();adminUploadError="Error de escritura o SD llena";
+      }
+    }else if(u.status==UPLOAD_FILE_END){
+      if(adminUpload){
+        if(adminClose(adminUpload))adminUploadReady=true;
+        else{adminCleanup();adminUploadError="Error cerrando archivo";}
+      }
+    }else if(u.status==UPLOAD_FILE_ABORTED){
+      adminCleanup();adminUploadError="Transferencia cancelada";adminUploadCount=0;
+    }
+}
+static void adminUploadFinish(){
+    if(!adminWriteOK())adminUploadError="Sesion invalida";
+    if(adminUploadReady&&!adminUploadError.length()&&!adminExists(adminDest)){
+      if(rename(adminTmp.c_str(),adminDest.c_str())==0){
+        Serial.printf("SC039 SD uploaded %s\n",adminDest.c_str());adminTmp="";
+        adminCleanup();adminUploadCount=0;adminHttp->send(200,"text/plain","OK");return;
+      }
+    }
+    String error=adminUploadError.length()?adminUploadError:String("No se pudo completar archivo");
+    adminCleanup();adminUploadCount=0;adminError(409,error);
+}
+static void adminStart(){
+    adminMode=true;adminExitHeld=false;
+    bool mounted=mountLibrarySD();
+    bool wifi=false;
+    if(mounted){
+      adminSSID="PRISMA-"+String((uint32_t)(ESP.getEfuseMac()&0xffffff),HEX);
+      adminPass=adminRandom().substring(0,10);adminToken=adminRandom();
+      WiFi.mode(WIFI_AP);
+      wifi=WiFi.softAP(adminSSID.c_str(),adminPass.c_str(),6,false,2);
+      if(wifi){
+        adminIP=WiFi.softAPIP().toString();adminHttp=new WebServer(80);
+        adminHttp->on("/",HTTP_GET,[]{adminHttp->send_P(200,"text/html; charset=utf-8",adminPage039);});
+        adminHttp->on("/api/status",HTTP_GET,[]{
+          char b[160];uint64_t total=SD.totalBytes(),used=SD.usedBytes();
+          snprintf(b,sizeof(b),"{\"token\":\"%s\",\"total\":%llu,\"free\":%llu}",adminToken.c_str(),(unsigned long long)total,(unsigned long long)(total>used?total-used:0));
+          adminHttp->send(200,"application/json",b);
+        });
+        adminHttp->on("/api/list",HTTP_GET,adminList);
+        adminHttp->on("/api/text",HTTP_GET,adminReadText);
+        adminHttp->on("/api/text",HTTP_POST,adminSaveText);
+        adminHttp->on("/api/mkdir",HTTP_POST,[]{
+          String p;if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!adminPath(adminHttp->arg("path"),p)||adminReserved(p)){adminError(400,"Ruta invalida");return;}
+          if(adminDir(p)||mkdir(p.c_str(),0775)==0)adminHttp->send(200,"text/plain","OK");
+          else adminError(409,"No se pudo crear carpeta");
+        });
+        adminHttp->on("/api/download",HTTP_GET,[]{
+          String p;if(!adminPath(adminHttp->arg("path"),p)||adminDir(p)){adminError(400,"Ruta invalida");return;}
+          File f=SD.open(p.substring(3).c_str(),FILE_READ);
+          if(!f){adminError(404,"Archivo no disponible");return;}
+          adminHttp->sendHeader("Content-Disposition","attachment; filename=\""+p.substring(p.lastIndexOf('/')+1)+"\"");
+          adminHttp->streamFile(f,"application/octet-stream");f.close();
+        });
+        adminHttp->on("/api/upload",HTTP_POST,adminUploadFinish,adminUploadChunk);
+        adminHttp->onNotFound([]{adminError(404,"No encontrado");});
+        adminHttp->begin();
+        Serial.printf("SC039 ADMIN SD READY %s %s\n",adminSSID.c_str(),adminIP.c_str());
+      }
+    }
+    auto& d=ui();const auto& t=RetroUI::themes[0];d.fillScreen(BG);
+    RetroUI::center(d,240,30,"ADMIN SD",3,0xffff);
+    if(!mounted||!wifi)RetroUI::center(d,240,180,!mounted?"SD NO DISPONIBLE":"ERROR WIFI",2,0xfbe0);
+    else{
+      RetroUI::center(d,240,98,"CONECTAR A RED WIFI",2,0x9cfa);
+      RetroUI::center(d,240,136,adminSSID.c_str(),2,0xffff);
+      RetroUI::center(d,240,192,"CONTRASENA",2,0x9cfa);
+      RetroUI::center(d,240,226,adminPass.c_str(),3,0xffff);
+      RetroUI::center(d,240,294,"ABRIR NAVEGADOR",2,0x9cfa);
+      String url="http://"+adminIP;
+      RetroUI::center(d,240,330,url.c_str(),2,0xffff);
+      RetroUI::center(d,240,382,"Salir al terminar las transferencias",1,0x9cfa);
+    }
+    RetroUI::button(d,56,418,368,48,"SALIR",t,true);showUI();
+}
+static void adminTick(){
+    if(adminHttp)adminHttp->handleClient();
+    pollTouch();
+    if(npoints){if(hit(points[0],56,418,368,48))adminExitHeld=true;}
+    else if(adminExitHeld){
+      adminCleanup();if(adminHttp)adminHttp->stop();
+      WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);
+      Serial.flush();ESP.restart();
+    }
+    delay(2);
+}
