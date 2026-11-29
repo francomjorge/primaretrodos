@@ -29,7 +29,10 @@ static bool aAlreadyResult(){
     FILE* f=fopen(ac,"rb");if(!f)return false;
     char prefix[64],line[700];snprintf(prefix,sizeof(prefix),"%s,%u,",arun,ai);
     bool found=false;
-    while(fgets(line,sizeof(line),f))if(strchr(line,'\n')&&!strncmp(line,prefix,strlen(prefix))){found=true;break;}
+    while(fgets(line,sizeof(line),f)){
+      size_t n=strlen(line);
+      if(n>=8&&!strncmp(line,prefix,strlen(prefix))&&!strcmp(line+n-8,",COMMIT\n")){found=true;break;}
+    }
     fclose(f);return found;
 }
 static bool aUploadAllowed(bool manual){
@@ -71,7 +74,7 @@ static bool aResult(const char* result,unsigned ms){
     if(fputc('\n',f)==EOF){fclose(f);return false;}
     bool ok=fprintf(f,"%s,%u,%c,\"",arun,ai,aitem[0])>0;
     for(const char* p=aitem+2;ok&&*p;p++){if(*p=='"')ok=fputc('"',f)!=EOF;if(ok)ok=fputc(*p,f)!=EOF;}
-    if(ok)ok=fprintf(f,"\",%s,%u,%u\n",result,ms,(unsigned)esp_reset_reason())>0&&aSync(f);
+    if(ok)ok=fprintf(f,"\",%s,%u,%u,COMMIT\n",result,ms,(unsigned)esp_reset_reason())>0&&aSync(f);
     if(fclose(f)!=0)ok=false;
     debug042Logf("SC044B AUTO RESULT index=%u status=%s ms=%u path=%s",ai,result,ms,aitem+2);
     debug042Flush(true);
@@ -119,7 +122,7 @@ static bool aStart(unsigned seconds){
     if(!debug042Clear()||!debug042Set(true))return false;
     remove(aq);if(rename("/sd/PRISMA-AUTO.QTMP",aq)!=0)return false;
     f=fopen(ac,"wb");if(!f)return false;
-    ok=fputs("run,index,engine,path,result,elapsed_ms,boot_reset\n",f)>=0;
+    ok=fputs("run,index,engine,path,result,elapsed_ms,boot_reset,record_commit\n",f)>=0;
     if(!aSync(f))ok=false;if(fclose(f)!=0)ok=false;if(!ok)return false;
     remove(as);remove(at);remove("/sd/PRISMA-AUTO.UPLOADED");
     remove("/sd/PRISMA-AUTO.STOP");
@@ -128,10 +131,11 @@ static bool aStart(unsigned seconds){
     aboot=true;auploadTried=false;return true;
 }
 static void aFinish(){
-    if(!aSave(an,'F')){aHalt();homeUI();return;}
     debug042Logf("SC044B AUTO FINISH run=%s count=%u dropped=%u full=%d error=%d",arun,an,debug042Dropped(),debug042Full(),debug042WriteError());
     debug042Set(false);
-    FILE* f=fopen(at,"wb");if(f){fprintf(f,"Run: %s\nEntries: %u\nDuration limit: %u s\nResults: PRISMA-AUTO.CSV\nRuntime video/CPU observations are not a playability test.\n",arun,an,ad);aSync(f);fclose(f);}
+    FILE* f=fopen(at,"wb");bool ok=false;
+    if(f){ok=fprintf(f,"Run: %s\nEntries: %u\nDuration limit: %u s\nResults: PRISMA-AUTO.CSV\nRuntime video/CPU observations are not a playability test.\n",arun,an,ad)>0&&aSync(f);if(fclose(f)!=0)ok=false;}
+    if(!ok||!aSave(an,'F')){aHalt();homeUI();return;}
     adminOffMagic=0;adminBootChecked=false;adminMode=false;homeUI();
 }
 static void aRestart(const char* result){
