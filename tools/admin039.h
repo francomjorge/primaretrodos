@@ -43,7 +43,7 @@ static bool adminReserved(const String& p){
     String n=p.substring(p.lastIndexOf('/')+1);n.toLowerCase();return n.startsWith(".prisma-");
 }
 static bool adminWriteOK(){return adminHttp->hasArg("token")&&adminHttp->arg("token")==adminToken;}
-static void adminError(int code,const String& msg){adminHttp->send(code,"text/plain; charset=utf-8",msg);}
+static void adminError(int code,const String& msg){debug042Logf("SC043 WEB ERROR status=%d endpoint=%s msg=%s",code,adminHttp->uri().c_str(),msg.c_str());adminHttp->send(code,"text/plain; charset=utf-8",msg);}
 static String adminJson(const char* p){
     String s="\"";
     for(;*p;p++){unsigned char c=*p;if(c=='"'||c=='\\'){s+='\\';s+=char(c);}else if(c<32){char hex[7];snprintf(hex,sizeof(hex),"\\u%04x",unsigned(c));s+=hex;}else s+=char(c);}
@@ -120,6 +120,7 @@ static void adminSaveText(){
       adminError(500,restored?"Error guardando; original conservado":"Error guardando; recuperar respaldo "+bak);return;
     }
     if(old)unlink(bak.c_str());
+    debug042Logf("SC043 WEB SAVED path=%s bytes=%u",p.c_str(),body.length());
     Serial.printf("SC039 SD saved %s bytes=%u\n",p.c_str(),body.length());
     adminHttp->send(200,"text/plain","OK");
 }
@@ -153,6 +154,7 @@ static void adminUploadFinish(){
     if(!adminWriteOK())adminUploadError="Sesion invalida";
     if(adminUploadReady&&!adminUploadError.length()&&!adminExists(adminDest)){
       if(rename(adminTmp.c_str(),adminDest.c_str())==0){
+        debug042Logf("SC043 WEB UPLOAD path=%s",adminDest.c_str());
         Serial.printf("SC039 SD uploaded %s\n",adminDest.c_str());adminTmp="";
         adminCleanup();adminUploadCount=0;adminHttp->send(200,"text/plain","OK");return;
       }
@@ -204,7 +206,16 @@ static void adminNetworkStart(){
           if(!mountLibrarySD()){adminError(503,"SD no montada");return;}
           String mode=adminHttp->arg("mode");if(mode!="on"&&mode!="off"){adminError(400,"Modo invalido");return;}
           if(!debug042Set(mode=="on")){adminError(503,"PSRAM insuficiente");return;}
+          if(mode=="on")debug042Logf("SC043 SYSTEM SD total=%llu used=%llu cpu_mhz=%u heap=%u psram=%u", (unsigned long long)SD.totalBytes(),(unsigned long long)SD.usedBytes(),getCpuFrequencyMhz(),ESP.getFreeHeap(),ESP.getFreePsram());
           debug042Flush(true);adminHttp->send(200,"text/plain","OK");
+        });
+        adminHttp->on("/api/debug/mark",HTTP_POST,[]{
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!debug042Enabled()){adminError(409,"Activar captura primero");return;}
+          String note=adminHttp->arg("note");note.replace("\r"," ");note.replace("\n"," ");
+          if(!note.length()||note.length()>160){adminError(400,"Nota invalida (1-160 bytes)");return;}
+          debug042Logf("SC043 USER MARK %s",note.c_str());debug042Flush(true);
+          adminHttp->send(200,"text/plain","OK");
         });
         adminHttp->on("/api/debug/clear",HTTP_POST,[]{
           if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
