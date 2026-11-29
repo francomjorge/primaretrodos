@@ -120,6 +120,11 @@ jobs:
         working-directory: retro/firmware/s3-4848-retro
         run: |
           pio pkg install -e esp32-4848s040
+          # Arduino 3.3.0 names the Network library Networking; force its
+          # include path for every translation unit, including WiFi itself.
+          NET="$HOME/.platformio/packages/framework-arduinoespressif32/libraries/Network/src"
+          test -f "$NET/Network.h"
+          echo "PLATFORMIO_BUILD_FLAGS=-I$NET" >> "$GITHUB_ENV"
           python - <<'PY'
           from pathlib import Path
           wrapper=Path("/tmp/prisma-esptool")
