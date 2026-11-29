@@ -195,6 +195,29 @@ static void adminNetworkStart(){
           adminHttp->streamFile(f,"application/octet-stream");f.close();
         });
         adminHttp->on("/api/upload",HTTP_POST,adminUploadFinish,adminUploadChunk);
+        adminHttp->on("/api/debug/status",HTTP_GET,[]{
+          debug042Flush(true);struct stat st;unsigned bytes=stat(debug042Path,&st)==0?(unsigned)st.st_size:0;
+          char b[240];snprintf(b,sizeof(b),"{\"enabled\":%s,\"bytes\":%u,\"pending\":%u,\"dropped\":%u,\"full\":%s,\"error\":%s}",debug042Enabled()?"true":"false",bytes,debug042Pending(),debug042Dropped(),debug042Full()?"true":"false",debug042WriteError()?"true":"false");adminHttp->send(200,"application/json",b);
+        });
+        adminHttp->on("/api/debug/set",HTTP_POST,[]{
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!mountLibrarySD()){adminError(503,"SD no montada");return;}
+          String mode=adminHttp->arg("mode");if(mode!="on"&&mode!="off"){adminError(400,"Modo invalido");return;}
+          if(!debug042Set(mode=="on")){adminError(503,"PSRAM insuficiente");return;}
+          debug042Flush(true);adminHttp->send(200,"text/plain","OK");
+        });
+        adminHttp->on("/api/debug/clear",HTTP_POST,[]{
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!debug042Clear()){adminError(409,"Desactivar captura antes de borrar");return;}
+          adminHttp->send(200,"text/plain","OK");
+        });
+        adminHttp->on("/api/debug/download",HTTP_GET,[]{
+          debug042Flush(true);
+          File f=SD.open("/PRISMA-DEBUG.LOG",FILE_READ);
+          if(!f){adminError(404,"Todavia no hay registros");return;}
+          adminHttp->sendHeader("Content-Disposition","attachment; filename=PRISMA-DEBUG.LOG");
+          adminHttp->streamFile(f,"text/plain");f.close();
+        });
         adminHttp->on("/api/disable",HTTP_POST,[]{
           if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
           adminHttp->send(200,"text/plain","WiFi apagado hasta el proximo encendido");
@@ -213,6 +236,7 @@ static void adminNetworkStart(){
       }
     }
     if(!wifi)WiFi.mode(WIFI_OFF);
+    debug042Logf("WIFI AP started=%d SD mounted=%d heap=%u psram=%u",wifi,mounted,ESP.getFreeHeap(),ESP.getFreePsram());
     Serial.printf("SC040 WIFI start heap=%u psram=%u\n",ESP.getFreeHeap(),ESP.getFreePsram());
     Serial.printf("SC041 AP OPEN ssid=PRISMA-RETRO ip=%s sd=%d ready=%d\n",adminIP.c_str(),mounted,wifi);
 }
@@ -221,6 +245,7 @@ static void adminNetworkStop(bool session){
     adminCleanup();
     if(adminHttp){adminHttp->stop();delete adminHttp;adminHttp=nullptr;}
     WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);
+    debug042Logf("WIFI OFF session=%d heap=%u psram=%u",session,ESP.getFreeHeap(),ESP.getFreePsram());
     Serial.printf("SC040 WIFI off session=%d heap=%u psram=%u\n",session,ESP.getFreeHeap(),ESP.getFreePsram());
 }
 static void adminStart(){
@@ -246,6 +271,7 @@ static void adminNetworkTick(){
     if(!adminBootChecked){
       adminBootChecked=true;
       if(esp_reset_reason()==ESP_RST_POWERON)adminOffMagic=0;
+      if(debug042Enabled())mountLibrarySD();
       adminNetworkStart();
     }
     if(adminHttp)adminHttp->handleClient();
