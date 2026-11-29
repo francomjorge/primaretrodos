@@ -13,6 +13,9 @@ static bool adminSessionOff(){return adminOffMagic==adminOffValue;}
 #include <unistd.h>
 #include "admin_page039.h"
 #include "zip044a.h"
+static bool aStart(unsigned);
+static void aStatus(char*,size_t);
+static bool aRetry();
 static WebServer* adminHttp=nullptr;
 static bool adminMode=false,adminExitHeld=false;
 static String adminSSID,adminPass,adminToken,adminIP;
@@ -36,6 +39,7 @@ static bool adminPath(const String& rel,String& full,bool rootOK=false){
         if(c<32||c==127||strchr("\\:*?\"<>|",c))return false;
       }
     }
+    if(rel.equalsIgnoreCase("/PRISMA-UPLOAD.TXT"))return false;
     full="/sd"+rel;return true;
 }
 static bool adminExists(const String& p){struct stat st;return stat(p.c_str(),&st)==0;}
@@ -223,18 +227,33 @@ static void adminNetworkStart(){
           if(!debug042Clear()){adminError(409,"Desactivar captura antes de borrar");return;}
           adminHttp->send(200,"text/plain","OK");
         });
+        adminHttp->on("/api/debug/auto/status",HTTP_GET,[]{
+          char b[200];aStatus(b,sizeof(b));adminHttp->send(200,"application/json",b);
+        });
+        adminHttp->on("/api/debug/auto/start",HTTP_POST,[]{
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          unsigned seconds=adminHttp->arg("seconds").toInt();
+          if(!aStart(seconds)){adminError(409,"No se pudo preparar AUTO (SD, biblioteca o estado)");return;}
+          adminHttp->send(200,"text/plain","AUTO iniciado; WiFi se apaga durante pruebas");
+        });
+        adminHttp->on("/api/debug/auto/retry",HTTP_POST,[]{
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!aRetry()){adminError(409,"No hay una sesion terminada");return;}
+          adminHttp->send(200,"text/plain","Reintento solicitado");
+        });
         adminHttp->on("/api/debug/zip",HTTP_GET,[]{
           if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
           if(!mountLibrarySD()){adminError(503,"SD no montada");return;}
           debug042Flush(true);
-          PrismaZip::Entry entries[22]={
+          PrismaZip::Entry entries[23]={
             {"/sd/PRISMA-DEBUG.LOG","PRISMA-DEBUG.LOG",0,0,0},
             {"/sd/PRISMA-AUTO.CSV","PRISMA-AUTO.CSV",0,0,0},
             {"/sd/PRISMA-AUTO.TXT","PRISMA-AUTO.TXT",0,0,0},
             {"/sd/PRISMA-AUTO.STATE","PRISMA-AUTO.STATE",0,0,0},
-            {"/sd/PRISMA-AUTO.QUEUE","PRISMA-AUTO.QUEUE",0,0,0}
+            {"/sd/PRISMA-AUTO.QUEUE","PRISMA-AUTO.QUEUE",0,0,0},
+            {"/sd/PRISMA-UPLOAD-STATUS.TXT","PRISMA-UPLOAD-STATUS.TXT",0,0,0}
           };
-          char rotated[16][40];unsigned count=5;
+          char rotated[16][40];unsigned count=6;
           for(unsigned i=0;i<16;i++){
             snprintf(rotated[i],sizeof(rotated[i]),"/sd/PRISMA-DEBUG-%02u.LOG",i+1);
             entries[count++]={rotated[i],rotated[i]+4,0,0,0};

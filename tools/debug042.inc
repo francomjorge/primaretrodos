@@ -6,7 +6,7 @@
 #include <esp_attr.h>
 #include <stdarg.h>
 namespace {
-constexpr unsigned DB_CAP=65536,DB_MAX=4*1024*1024,DB_MAGIC=0x44423042;
+constexpr unsigned DB_CAP=65536,DB_MAX=32*1024*1024,DB_MAGIC=0x44423042;
 RTC_NOINIT_ATTR uint32_t dbRetained;
 RTC_NOINIT_ATTR uint32_t dbBoot;
 uint32_t dbSeq=0;
