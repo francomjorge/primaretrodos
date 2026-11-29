@@ -140,7 +140,7 @@ static bool aStart(unsigned seconds){
     if(arunning||(aphase!='F'&&aphase!='H')||!mountLibrarySD())return false;
     if(seconds!=AUTO_SECONDS)return false;
     ad=AUTO_SECONDS;an=0;ai=0;
-    snprintf(arun,sizeof(arun),"SC044D-%08lx-%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+    snprintf(arun,sizeof(arun),"SC046-%08lx-%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
     FILE* f=fopen("/sd/PRISMA-AUTO.QTMP","wb");if(!f)return false;
     bool ok=aScanDOS(f,"/sd/DOS",true);
     scanSD();
@@ -221,6 +221,7 @@ static bool aTick(){
       // Start graceful checkpoint/reboot one second before the hard ceiling.
       // DOS prompt, chooser, loading, graphics and SCUMM all share the same deadline.
       if(dosActive){
+        if(millis()-astart>=15000u&&!strcmp(dos_auto_state(),"NEEDS_EXECUTABLE")){aRestart("NEEDS_EXECUTABLE");return true;}
         if(millis()-astart>=(AUTO_SECONDS-1)*1000u){aRestart(dos_auto_state());return true;}
       }else if(runtimeActive){
         if(millis()-astart>=(AUTO_SECONDS-1)*1000u){aRestart(diag.phase>=4?"SCUMM_RENDER_OBSERVED":"SCUMM_RUNTIME_UNVERIFIED");return true;}
