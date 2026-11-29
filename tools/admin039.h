@@ -164,17 +164,18 @@ static void adminNetworkStart(){
     if(adminHttp||adminSessionOff())return;
     bool mounted=mountLibrarySD();
     bool wifi=false;
-    if(mounted){
-      adminSSID="PRISMA-"+String((uint32_t)(ESP.getEfuseMac()&0xffffff),HEX);
-      adminPass=adminRandom().substring(0,10);adminToken=adminRandom();
+    {
+      adminSSID="PRISMA-RETRO";
+      adminPass="";adminToken=adminRandom();
       WiFi.mode(WIFI_AP);
-      wifi=WiFi.softAP(adminSSID.c_str(),adminPass.c_str(),6,false,2);
+      IPAddress ip(192,168,4,1),mask(255,255,255,0);
+      wifi=WiFi.softAPConfig(ip,ip,mask)&&WiFi.softAP(adminSSID.c_str(),nullptr,6,false,2);
       if(wifi){
         adminIP=WiFi.softAPIP().toString();adminHttp=new WebServer(80);
         adminHttp->on("/",HTTP_GET,[]{adminHttp->send_P(200,"text/html; charset=utf-8",adminPage039);});
         adminHttp->on("/api/status",HTTP_GET,[]{
-          char b[160];uint64_t total=SD.totalBytes(),used=SD.usedBytes();
-          snprintf(b,sizeof(b),"{\"token\":\"%s\",\"total\":%llu,\"free\":%llu}",adminToken.c_str(),(unsigned long long)total,(unsigned long long)(total>used?total-used:0));
+          char b[256];uint64_t total=sdMounted?SD.totalBytes():0,used=sdMounted?SD.usedBytes():0;
+          snprintf(b,sizeof(b),"{\"token\":\"%s\",\"total\":%llu,\"free\":%llu,\"sd\":%s,\"heap\":%u,\"psram\":%u}",adminToken.c_str(),(unsigned long long)total,(unsigned long long)(total>used?total-used:0),sdMounted?"true":"false",ESP.getFreeHeap(),ESP.getFreePsram());
           adminHttp->send(200,"application/json",b);
         });
         adminHttp->on("/api/list",HTTP_GET,adminList);
@@ -213,6 +214,7 @@ static void adminNetworkStart(){
     }
     if(!wifi)WiFi.mode(WIFI_OFF);
     Serial.printf("SC040 WIFI start heap=%u psram=%u\n",ESP.getFreeHeap(),ESP.getFreePsram());
+    Serial.printf("SC041 AP OPEN ssid=PRISMA-RETRO ip=%s sd=%d ready=%d\n",adminIP.c_str(),mounted,wifi);
 }
 static void adminNetworkStop(bool session){
     if(session)adminOffMagic=adminOffValue;
@@ -230,8 +232,8 @@ static void adminStart(){
     else{
       RetroUI::center(d,240,98,"CONECTAR A RED WIFI",2,0x9cfa);
       RetroUI::center(d,240,136,adminSSID.c_str(),2,0xffff);
-      RetroUI::center(d,240,192,"CONTRASENA",2,0x9cfa);
-      RetroUI::center(d,240,226,adminPass.c_str(),3,0xffff);
+      RetroUI::center(d,240,192,"RED ABIERTA",2,0x9cfa);
+      RetroUI::center(d,240,226,"SIN CONTRASENA",2,0xffff);
       RetroUI::center(d,240,294,"ABRIR NAVEGADOR",2,0x9cfa);
       String url="http://"+adminIP;
       RetroUI::center(d,240,330,url.c_str(),2,0xffff);
