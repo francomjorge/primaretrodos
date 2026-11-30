@@ -83,6 +83,11 @@ static bool sdSaveReady=false;
 extern "C" bool prisma_sd_save_ready(){return sdSaveReady;}
 extern "C" const char* prisma_save_path(){
     sdSaveReady=false;
+    // Flash Monkey1 always retains its internal save volume, even with SD mounted.
+    if(catalogIndex==0){
+        prisma_diag_line(2,"SAVE STORAGE FLASH target=monkey1 path=/saves");
+        return "/saves";
+    }
     if(sdMounted){
         mkdir("/sd/PRISMA",0775);
         mkdir("/sd/PRISMA/saves",0775);
