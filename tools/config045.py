@@ -20,7 +20,7 @@ static void configUI045(const char* msg){
     RetroUI::button(d,24,204,432,54,"CORRER TESTS COMPLETOS",t);
     RetroUI::button(d,24,268,432,54,"APAGAR",t);
     RetroUI::button(d,24,332,432,54,"VOLVER",t);
-    RetroUI::center(d,240,410,msg?msg:!autoUploadConfigured()?"SUBIDA NO CONFIGURADA":arun[0]&&!autoUploadDone(arun)?"SUBIDA PENDIENTE":"DIAGNOSTICOS GITHUB",1,0x9cfa);
+    RetroUI::center(d,240,410,msg?msg:!autoUploadConfigured()?"TEST LOCAL / SIN SUBIDA":arun[0]&&!autoUploadDone(arun)?"SUBIDA PENDIENTE":"DIAGNOSTICOS GITHUB",1,0x9cfa);
     showUI();
 }
 static void powerUI045(){
@@ -47,9 +47,7 @@ rep('          if(hit(p,12,418,220,48))adminStart();\n          else if(hit(p,24
                   else adminNetworkStop(true);
                   configUI045();
               }else if(hit(p,24,204,432,54)){
-                  if(!autoUploadConfigured())configUI045("SUBIDA NO CONFIGURADA");
-                  else if(arun[0]&&aphase=='F'&&!autoUploadDone(arun)){aRetry();configUI045("REINTENTANDO SUBIDA PENDIENTE");}
-                  else if(aStart(AUTO_SECONDS)){config045=false;homeUI();}
+                  if(aStart(AUTO_SECONDS)){config045=false;homeUI();}
                   else configUI045("NO SE PUDO INICIAR TEST");
               }else if(hit(p,24,268,432,54))powerUI045();
               else if(hit(p,24,332,432,54))homeUI();
