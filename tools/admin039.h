@@ -47,6 +47,27 @@ static bool adminDir(const String& p){struct stat st;return stat(p.c_str(),&st)=
 static bool adminReserved(const String& p){
     String n=p.substring(p.lastIndexOf('/')+1);n.toLowerCase();return n.startsWith(".prisma-");
 }
+static bool adminCopyTree100(const String& p,const String& q,unsigned depth=0){
+    if(depth>16)return false;
+    struct stat st;if(stat(p.c_str(),&st)!=0||stat(q.c_str(),&st)==0)return false;
+    if(S_ISDIR(st.st_mode)){
+        DIR* d=opendir(p.c_str());if(!d)return false;
+        if(mkdir(q.c_str(),0775)!=0){closedir(d);return false;}
+        bool ok=true;struct dirent* e;
+        while((e=readdir(d))!=nullptr){
+            String n=e->d_name;if(n=="."||n=="..")continue;
+            if(!adminCopyTree100(p+"/"+n,q+"/"+n,depth+1)){ok=false;break;}
+            delay(1);
+        }
+        closedir(d);return ok;
+    }
+    FILE* in=fopen(p.c_str(),"rb");if(!in)return false;
+    FILE* out=fopen(q.c_str(),"wb");if(!out){fclose(in);return false;}
+    unsigned char buf[1024];size_t n;bool ok=true;
+    while((n=fread(buf,1,sizeof(buf),in))>0){if(fwrite(buf,1,n,out)!=n){ok=false;break;}delay(1);}
+    if(ferror(in))ok=false;fclose(in);if(fclose(out)!=0)ok=false;
+    if(!ok)unlink(q.c_str());return ok;
+}
 static bool adminWriteOK(){return adminHttp->hasArg("token")&&adminHttp->arg("token")==adminToken;}
 static void adminError(int code,const String& msg){debug042Logf("SC043 WEB ERROR status=%d endpoint=%s msg=%s",code,adminHttp->uri().c_str(),msg.c_str());adminHttp->send(code,"text/plain; charset=utf-8",msg);}
 static String adminJson(const char* p){
@@ -206,14 +227,10 @@ static void adminNetworkStart(){
         adminHttp->on("/api/copy",HTTP_POST,[protected100](){
           String p,q;struct stat st;
           if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
-          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||protected100(p)||protected100(q)||adminDir(p)){adminError(400,"Solo archivos");return;}
-          if(stat(p.c_str(),&st)!=0||stat(q.c_str(),&st)==0){adminError(409,"Origen ausente o destino existente");return;}
-          FILE* in=fopen(p.c_str(),"rb");if(!in){adminError(404,"Origen no disponible");return;}
-          FILE* out=fopen(q.c_str(),"wb");if(!out){fclose(in);adminError(409,"Destino no disponible");return;}
-          unsigned char buf[1024];size_t n;bool ok=true;
-          while((n=fread(buf,1,sizeof(buf),in))>0){if(fwrite(buf,1,n,out)!=n){ok=false;break;}delay(1);}
-          if(ferror(in))ok=false;fclose(in);if(fclose(out)!=0)ok=false;
-          if(!ok){unlink(q.c_str());adminError(500,"Copia incompleta");return;}
+          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||protected100(p)||protected100(q)){adminError(400,"Ruta invalida");return;}
+          String pl=p,ql=q;pl.toLowerCase();ql.toLowerCase();
+          if(ql==pl||ql.startsWith(pl+"/")||stat(q.c_str(),&st)==0){adminError(409,"Destino invalido o existente");return;}
+          if(!adminCopyTree100(p,q)){adminError(500,"Copia incompleta: revisar destino; origen conservado");return;}
           adminHttp->send(200,"text/plain","OK");
         });
         adminHttp->on("/api/download",HTTP_GET,[]{
