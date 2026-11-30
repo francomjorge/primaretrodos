@@ -194,6 +194,27 @@ static void adminNetworkStart(){
           if(adminDir(p)||mkdir(p.c_str(),0775)==0)adminHttp->send(200,"text/plain","OK");
           else adminError(409,"No se pudo crear carpeta");
         });
+        adminHttp->on("/api/move",HTTP_POST,[]{
+          String p,q;struct stat st;
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||q.startsWith(p+"/")){adminError(400,"Ruta invalida");return;}
+          if(stat(p.c_str(),&st)!=0||stat(q.c_str(),&st)==0){adminError(409,"Origen ausente o destino existente");return;}
+          if(rename(p.c_str(),q.c_str())!=0){adminError(409,"No se pudo mover");return;}
+          adminHttp->send(200,"text/plain","OK");
+        });
+        adminHttp->on("/api/copy",HTTP_POST,[]{
+          String p,q;struct stat st;
+          if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
+          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||adminDir(p)){adminError(400,"Solo archivos");return;}
+          if(stat(p.c_str(),&st)!=0||stat(q.c_str(),&st)==0){adminError(409,"Origen ausente o destino existente");return;}
+          FILE* in=fopen(p.c_str(),"rb");if(!in){adminError(404,"Origen no disponible");return;}
+          FILE* out=fopen(q.c_str(),"wb");if(!out){fclose(in);adminError(409,"Destino no disponible");return;}
+          unsigned char buf[1024];size_t n;bool ok=true;
+          while((n=fread(buf,1,sizeof(buf),in))>0){if(fwrite(buf,1,n,out)!=n){ok=false;break;}delay(1);}
+          if(ferror(in))ok=false;fclose(in);if(fclose(out)!=0)ok=false;
+          if(!ok){unlink(q.c_str());adminError(500,"Copia incompleta");return;}
+          adminHttp->send(200,"text/plain","OK");
+        });
         adminHttp->on("/api/download",HTTP_GET,[]{
           String p;if(!adminPath(adminHttp->arg("path"),p)||adminDir(p)){adminError(400,"Ruta invalida");return;}
           File f=SD.open(p.substring(3).c_str(),FILE_READ);
