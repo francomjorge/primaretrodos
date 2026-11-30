@@ -156,6 +156,7 @@ class FolderDisk final : public Faux86::DiskInterface {
      char* end=line+strlen(line);
      while(end>line&&(end[-1]==' '||end[-1]=='\t'))*--end=0;
      if(!*line||*line=='#'||*line==';')continue;
+     if(!strcasecmp(line,"[TECHNICAL]")||!strcasecmp(line,"[DESCRIPTION]"))continue;
      if(!strncasecmp(line,"EXEC=",5)&&!exec[0]){
        const char* value=line+5;
        if(*value=='\\'||*value=='/')++value;
@@ -178,7 +179,7 @@ class FolderDisk final : public Faux86::DiskInterface {
        else if(!strcasecmp(value,"CURRENT"))classic071=false;
        else return false;
        hasEmulator=true;
-     }else if(!strncasecmp(line,"TITLE=",6)||!strncasecmp(line,"YEAR=",5)||!strncasecmp(line,"COMPANY=",8)||!strncasecmp(line,"DESCRIPTION=",12)||!strncasecmp(line,"IMAGE=",6)){
+     }else if(!strncasecmp(line,"TITLE=",6)||!strncasecmp(line,"YEAR=",5)||!strncasecmp(line,"COMPANY=",8)||!strncasecmp(line,"DESCRIPTION=",12)||!strncasecmp(line,"IMAGE=",6)||!strncasecmp(line,"PUBLISHER=",10)||!strncasecmp(line,"GENRE=",6)||!strncasecmp(line,"LANGUAGE=",9)){
        // Launcher metadata, not a DOS execution option.
      }else return false;
    }
