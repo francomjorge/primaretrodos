@@ -11,3 +11,6 @@ Baseline: 1.0.6, `6a0da904c92618b33d9e80dc9d69dc160e685703`, run 46351078306 suc
 
 - R57: `394afc26e29f8ede3965ebc39a9635dc4a634833`, run 46498809692 SUCCESS; artifact 15417640660 metadata verified; hardware pending.
 - P0 correction `47b0cea5f24029513540bfc22e90e84d154cdde9`: flash Monkey1 previously selected SD saves when mounted. Explicitly retain /saves and log target. CI pending visibility. Test new save/load/reboot with SD inserted and removed. No migration or partition changes.
+
+- R58: run 46517426586 SUCCESS, artifact 15425064124 downloaded; both BIN checksums verified, app 4973792 bytes SHA256 7b7846fafe895ab15cc2843d116fec3965dffe785c84c88a03bdc8515b7b6c72. Hardware pending.
+- R59 correction: `c2e75d52ac782fdcb3db913bc2668b613f883d8d`: unique exclusive SD write probe avoids stale probe after reset blocking SD save routing. CI pending; no game/save migration or DOS changes.
