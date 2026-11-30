@@ -21,3 +21,31 @@ static bool prismaManifestSelfTest100(){
  if(!prismaManifestValid100(m))return false;
  m.url="http://github.com/francomjorge/demo";return !prismaManifestValid100(m);
 }
+
+#include <ArduinoJson.h>
+static bool prismaManifestRead100(const char* path,PrismaManifest100& m){
+ struct stat st;if(stat(path,&st)!=0||st.st_size<=0||st.st_size>16384)return false;
+ FILE* f=fopen(path,"rb");if(!f)return false;
+ size_t n=st.st_size;char* buf=(char*)malloc(n+1);if(!buf){fclose(f);return false;}
+ bool ok=fread(buf,1,n,f)==n;fclose(f);buf[n]=0;
+ JsonDocument doc;
+ if(ok)ok=!deserializeJson(doc,buf,n);
+ free(buf);if(!ok||!doc.is<JsonObject>())return false;
+ m.id=doc["id"]|"";
+ m.version=doc["version"]|"";
+ m.kind=doc["kind"]|"";
+ m.sha256=doc["sha256"]|"";
+ m.url=doc["url"]|"";
+ if(!doc["bytes"].is<uint64_t>())return false;
+ m.bytes=doc["bytes"].as<uint64_t>();
+ return prismaManifestValid100(m);
+}
+static bool prismaPackagePayload100(const char* id){
+ if(!prismaPackageId100(id))return false;
+ String base=String("/sd/PRISMA/packages/")+id;
+ PrismaManifest100 m;
+ if(!prismaManifestRead100((base+"/manifest.json").c_str(),m)||m.id!=id)return false;
+ String payload=base+"/payload.bin";struct stat st;
+ if(stat(payload.c_str(),&st)!=0||!S_ISREG(st.st_mode)||(uint64_t)st.st_size!=m.bytes)return false;
+ return prismaPackageHash100(payload.c_str(),m.sha256.c_str());
+}
