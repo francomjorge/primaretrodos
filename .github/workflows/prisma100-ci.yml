@@ -1,4 +1,4 @@
-name: PRISMA 1.0.01 internal compile
+name: PRISMA 1.0.02 internal compile
 on:
   push:
     branches: [prisma-retro-1.0]
@@ -59,6 +59,7 @@ on:
       - 'third_party/mmpx/**'
       - 'tools/port_sc001.py'
       - '.github/workflows/prisma100-ci.yml'
+      - 'tools/integrate100.py'
       - 'tools/storage100.h'
       - 'tools/library100.h'
       - 'tools/test_storage100.py'
@@ -121,6 +122,7 @@ jobs:
           python tools/debug042.py retro/firmware/s3-4848-retro
           python tools/auto044b.py retro/firmware/s3-4848-retro
           python tools/config045.py retro/firmware/s3-4848-retro
+          python tools/integrate100.py retro/firmware/s3-4848-retro
           sed -i 's/SC045-DOS/SC046-DOS/g' retro/firmware/s3-4848-retro/src/main.cpp
           sed -i 's/SC045/SC046/g' retro/firmware/s3-4848-retro/src/retro_ui.h
       - name: Prepare internal FreeDOS and verify folder adapter
@@ -231,6 +233,8 @@ jobs:
           assert b"SC044C AUTO HALTED" in app
           assert b"HARD_TIMEOUT_60S" in app
           assert b"auto60" in app
+          assert b"PRISMA100 STORAGE" in app
+          assert b"REPARAR SD" in app
           assert b"CONFIGURACION" in app
           assert b"CORRER TESTS COMPLETOS" in app
           assert b"PRISMA-DIAGNOSTICS.zip" in app
@@ -251,6 +255,6 @@ jobs:
           tar -czf dist/SC046-DOS-corresponding-source.tar.gz src platformio.ini partitions_scumm.csv tools/sc026-patch-dos.sh tools/freedos027-origin.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PRISMA-1.0.01-internal-not-for-flashing
+          name: PRISMA-1.0.02-internal-not-for-flashing
           path: retro/firmware/s3-4848-retro/dist/
           if-no-files-found: error
