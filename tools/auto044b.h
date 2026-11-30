@@ -211,7 +211,11 @@ static bool aTick(){
     if(aphase=='F'){
       if(arun[0]&&(!auploadTried||aretry)&&!autoUploadDone(arun)&&!dosActive&&!runtimeActive){
         bool manual=aretry;auploadTried=true;aretry=false;
-        if(autoUploadConfigured()&&aUploadAllowed(manual)){
+        if(manual)autoUploadImport();
+        if(!autoUploadConfigured()){
+          upHttpCode=0;upTransport=0;upReport(arun,"NOT_CONFIGURED");
+        }else if(aUploadAllowed(manual)){
+          debug042Flush(true);
           adminNetworkStop(false);autoUploadRun(arun);adminBootChecked=false;adminOffMagic=0;
         }
       }
