@@ -15,6 +15,25 @@ static void scanSD(){
     sdCount=0;sdSkipped=0;sdTruncated=false;catalogIndex=0;
     if(!mountLibrarySD())return;
     DIR* dir=opendir("/sd/roms/scummvm");''')
+# Scan canonical and legacy SCUMM roots; retain the existing folder-based save ID.
+s=rep(s,'char folder[64],id[24];','char folder[224],id[24]; const char* root;')
+s=rep(s,'    if(!mountLibrarySD())return;\n    DIR* dir=opendir("/sd/roms/scummvm");\n    if(!dir)return;',r'''    if(!mountLibrarySD()){debug042Logf("SCUMM SCAN mount failed");return;}
+    const char* roots[]={"/sd/SCUMMVM","/sd/roms/scummvm"};
+    for(const char* root:roots){
+    DIR* dir=opendir(root);
+    if(!dir){debug042Logf("SCUMM SCAN root unavailable %s",root);continue;}
+    debug042Logf("SCUMM SCAN root=%s",root);''')
+s=rep(s,"if(n[0]=='.'||!n[0]||strlen(n)>=sizeof(sdGames[0].folder))continue;",r'''if(n[0]=='.'||!n[0])continue;
+        if(strlen(n)>=sizeof(sdGames[0].folder)){sdSkipped++;debug042Logf("SCUMM REJECT name too long %.80s",n);continue;}''')
+s=rep(s,'char path[160];snprintf(path,sizeof(path),"/sd/roms/scummvm/%s",n);','char path[256];snprintf(path,sizeof(path),"%s/%s",root,n);')
+s=rep(s,'if(!prisma_detect_sd(path,id,sizeof(id))||!findGameMeta(id)){sdSkipped++;continue;}',r'''if(!prisma_detect_sd(path,id,sizeof(id))||!findGameMeta(id)){sdSkipped++;debug042Logf("SCUMM REJECT unsupported/unrecognized %s",path);continue;}
+        bool duplicate=false;
+        for(unsigned i=0;i<sdCount;i++)if(!strcasecmp(sdGames[i].folder,n)){duplicate=true;break;}
+        if(duplicate){sdSkipped++;debug042Logf("SCUMM REJECT duplicate folder %s",path);continue;}
+        sdGames[sdCount].root=root;
+        debug042Logf("SCUMM DETECT id=%s path=%s",id,path);''')
+s=rep(s,'    closedir(dir);\n    for(unsigned i=1;i<sdCount;i++){','    closedir(dir);\n    }\n    debug042Logf("SCUMM SCAN complete count=%u skipped=%u truncated=%u",sdCount,sdSkipped,sdTruncated);\n    for(unsigned i=1;i<sdCount;i++){')
+s=rep(s,'snprintf(path,256,"/sd/roms/scummvm/%s",name);','snprintf(path,256,"%s/%s",sdGames[catalogIndex-1].root,name);')
 a=s.index("static void homeUI(){")
 b=s.index('\n}',a)+2
 assert "RetroUI::home" in s[a:b]
