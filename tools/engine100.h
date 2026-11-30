@@ -1,5 +1,6 @@
 #pragma once
-#include <Arduino.h>
+#include <string.h>
+#include <strings.h>
 struct PrismaEngine100 {const char* id;const char* system;const char* runtime;const char* profile;};
 static constexpr PrismaEngine100 prismaEngines100[]={
  {"dos-current","DOS","Faux86","CURRENT"},
@@ -19,10 +20,10 @@ static const PrismaEngine100* prismaEngineResolve100(const char* system,const ch
 }
 static const char* prismaDosClass100(const char* path){
  if(!path)return "UNSPECIFIED";
- String p=path;p.toLowerCase();
- if(p.startsWith("/sd/dos/xt/"))return "XT";
- if(p.startsWith("/sd/dos/386/")||p.startsWith("/sd/dos/386dx/"))return "386";
- if(p.startsWith("/sd/dos/486/")||p.startsWith("/sd/dos/486dx4/"))return "486";
+
+ if(!strncasecmp(path,"/sd/dos/xt/",11))return "XT";
+ if(!strncasecmp(path,"/sd/dos/386/",12)||!strncasecmp(path,"/sd/dos/386dx/",14))return "386";
+ if(!strncasecmp(path,"/sd/dos/486/",12)||!strncasecmp(path,"/sd/dos/486dx4/",15))return "486";
  return "UNSPECIFIED";
 }
 static bool prismaEngineSelfTest100(){
