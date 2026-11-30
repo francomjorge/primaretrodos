@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys, shutil
 src=Path(sys.argv[1])/"src"
-for name in ("storage100.h","library100.h","package100.h","manifest100.h","download100.h","signature100.h"):
+for name in ("storage100.h","library100.h","package100.h","manifest100.h","download100.h","signature100.h","install100.h"):
     shutil.copyfile(Path(__file__).parent/name,src/name)
 p=src/"main.cpp";s=p.read_text()
 def rep(a,b):
@@ -14,6 +14,7 @@ rep("static void homeUI(){",'''#include "storage100.h"
 #include "manifest100.h"
 #include "download100.h"
 #include "signature100.h"
+#include "install100.h"
 static bool storage100Ready=false;
 static bool storage100Run(){
     if(!prismaStorageInit())return false;
