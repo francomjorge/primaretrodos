@@ -227,12 +227,13 @@ s=rep(s,'  ConfMan.set("gameid", games[chosen].gameId, base);',r'''  const Detec
   if(detected.language!=Common::UNK_LANG)ConfMan.set("language", Common::getLanguageCode(detected.language), base);
   if(detected.platform!=Common::kPlatformUnknown)ConfMan.set("platform", Common::getPlatformCode(detected.platform), base);
   prisma_diag_line(2,"SCUMM LAUNCH id=%s platform=%d lang=%d extra=%.60s",detected.gameId.c_str(),(int)detected.platform,(int)detected.language,detected.extra.c_str());''')
-s=rep(s,'  mEngine->createInstance(g_system, &engine);',r'''  Common::Error created=mEngine->createInstance(g_system, &engine);
+s=rep(s,'  mEngine->createInstance(g_system, &engine);',r'''  engine=nullptr;
+  Common::Error created=mEngine->createInstance(g_system, &engine);
   prisma_diag_line(2,"SCUMM CREATE rc=%d instance=%d detail=%.96s",(int)created.getCode(),!!engine,created.getDesc().c_str());
-  if(created.getCode()!=Common::kNoError)return 20+(int)created.getCode();''')
+  if(created.getCode()!=Common::kNoError||!engine)return 20+(int)created.getCode();''')
 s=rep(s,'  Common::Error result = engine->run();',r'''  Common::Error result = engine->run();
   prisma_diag_line(2,"SCUMM RUN END rc=%d detail=%.96s",(int)result.getCode(),result.getDesc().c_str());''')
-s=rep(s,'    if(!found){printf("SC024 SD GAME NO LONGER AVAILABLE\n");return 7;}',
+s=rep(s,r'    if(!found){printf("SC024 SD GAME NO LONGER AVAILABLE\n");return 7;}',
       '    if(!found){prisma_diag_line(2,"SCUMM REDETECT FAILED id=%s path=%.120s",prisma_selected_id(),dir);return 7;}')
 p.write_text(s)
 p=src/"native/components/common/fs.h";s=p.read_text()
