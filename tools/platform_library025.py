@@ -16,7 +16,15 @@ static void scanSD(){
     if(!mountLibrarySD())return;
     DIR* dir=opendir("/sd/roms/scummvm");''')
 # Scan canonical and legacy SCUMM roots; retain the existing folder-based save ID.
-s=rep(s,'char folder[64],id[24];','char folder[224],id[24]; const char* root;')
+assert s.count('id[24];')==1, 'SCUMM GameInfo layout changed'
+s=rep(s,'id[24];','id[24]; const char* root;')
+# Preserve the actual generated folder capacity; expand only the GameInfo field.
+a0=s.index('struct GameInfo {'); b0=s.index('};',a0)
+import re
+field=s[a0:b0]
+field,n0=re.subn(r'folder\[\d+\]', 'folder[224]',field)
+assert n0==1,field
+s=s[:a0]+field+s[b0:]
 s=rep(s,'    if(!mountLibrarySD())return;\n    DIR* dir=opendir("/sd/roms/scummvm");\n    if(!dir)return;',r'''    if(!mountLibrarySD()){debug042Logf("SCUMM SCAN mount failed");return;}
     const char* roots[]={"/sd/SCUMMVM","/sd/roms/scummvm"};
     for(const char* root:roots){
