@@ -26,6 +26,7 @@ static bool storage100Run(){
     Serial.printf("PRISMA100 SHA256 selftest=%s\\n",prismaPackageHashSelfTest100()?"OK":"FAIL");
     Serial.printf("PRISMA100 MANIFEST selftest=%s\\n",prismaManifestSelfTest100()?"OK":"FAIL");
     Serial.printf("PRISMA100 ENGINE selftest=%s\\n",prismaEngineSelfTest100()?"OK":"FAIL");
+    Serial.printf("PRISMA100 MEMORY heap=%u heap_max=%u psram=%u psram_free=%u psram_max=%u\\n",ESP.getFreeHeap(),ESP.getMaxAllocHeap(),ESP.getPsramSize(),ESP.getFreePsram(),ESP.getMaxAllocPsram());
     auto packages=prismaPackageScan100();
     Serial.printf("PRISMA100 PACKAGES staged=%u invalid=%u errors=%u\\n",packages.staged,packages.invalid,packages.errors);
     return stats.errors==0;
