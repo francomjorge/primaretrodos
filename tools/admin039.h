@@ -194,18 +194,19 @@ static void adminNetworkStart(){
           if(adminDir(p)||mkdir(p.c_str(),0775)==0)adminHttp->send(200,"text/plain","OK");
           else adminError(409,"No se pudo crear carpeta");
         });
-        adminHttp->on("/api/move",HTTP_POST,[]{
+        auto protected100=[](String p){p.toLowerCase();return p=="/sd/prisma"||p.startsWith("/sd/prisma/")||p=="/sd/dos"||p=="/sd/scummvm"||p=="/sd/nes"||p=="/sd/native"||p=="/sd/inbox"||p.startsWith("/sd/prisma-");};
+        adminHttp->on("/api/move",HTTP_POST,[protected100](){
           String p,q;struct stat st;
           if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
-          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||q.startsWith(p+"/")){adminError(400,"Ruta invalida");return;}
+          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||protected100(p)||protected100(q)||q.startsWith(p+"/")){adminError(400,"Ruta invalida");return;}
           if(stat(p.c_str(),&st)!=0||stat(q.c_str(),&st)==0){adminError(409,"Origen ausente o destino existente");return;}
           if(rename(p.c_str(),q.c_str())!=0){adminError(409,"No se pudo mover");return;}
           adminHttp->send(200,"text/plain","OK");
         });
-        adminHttp->on("/api/copy",HTTP_POST,[]{
+        adminHttp->on("/api/copy",HTTP_POST,[protected100](){
           String p,q;struct stat st;
           if(!adminWriteOK()){adminError(403,"Sesion invalida");return;}
-          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||adminDir(p)){adminError(400,"Solo archivos");return;}
+          if(!adminPath(adminHttp->arg("path"),p)||!adminPath(adminHttp->arg("dest"),q)||adminReserved(p)||adminReserved(q)||protected100(p)||protected100(q)||adminDir(p)){adminError(400,"Solo archivos");return;}
           if(stat(p.c_str(),&st)!=0||stat(q.c_str(),&st)==0){adminError(409,"Origen ausente o destino existente");return;}
           FILE* in=fopen(p.c_str(),"rb");if(!in){adminError(404,"Origen no disponible");return;}
           FILE* out=fopen(q.c_str(),"wb");if(!out){fclose(in);adminError(409,"Destino no disponible");return;}
