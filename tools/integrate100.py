@@ -18,6 +18,7 @@ static bool storage100Run(){
     prismaLibraryScan("/sd/DOS","DOS",stats);
     prismaLibraryScan("/sd/SCUMMVM","SCUMMVM",stats);
     Serial.printf("PRISMA100 STORAGE found=%u created=%u existing=%u errors=%u\\n",stats.found,stats.created,stats.existing,stats.errors);
+    Serial.printf("PRISMA100 SHA256 selftest=%s\\n",prismaPackageHashSelfTest100()?"OK":"FAIL");
     auto packages=prismaPackageScan100();
     Serial.printf("PRISMA100 PACKAGES staged=%u invalid=%u errors=%u\\n",packages.staged,packages.invalid,packages.errors);
     return stats.errors==0;
