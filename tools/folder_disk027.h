@@ -1,6 +1,7 @@
 // SC027: synthesize a DOS FAT16 drive from one selected SD directory.
 // Volatile sector writes in PSRAM only; no modifications to source files.
 // SC044: grow PSRAM metadata as needed; virtual DOS aliases never rename SD files.
+#include "engine100.h"
 #include <dirent.h>
 #include <ctype.h>
 #include <errno.h>
@@ -175,9 +176,9 @@ class FolderDisk final : public Faux86::DiskInterface {
        hasControl=true;
      }else if(!strncasecmp(line,"EMULATOR=",9)&&!hasEmulator){
        const char* value=line+9;
-       if(!strcasecmp(value,"CLASSIC071"))classic071=true;
-       else if(!strcasecmp(value,"CURRENT"))classic071=false;
-       else return false;
+       const auto* engine=prismaEngineResolve100("DOS",value);
+       if(!*value||!engine)return false;
+       classic071=!strcmp(engine->profile,"CLASSIC071");
        hasEmulator=true;
      }else if(!strncasecmp(line,"TITLE=",6)||!strncasecmp(line,"YEAR=",5)||!strncasecmp(line,"COMPANY=",8)||!strncasecmp(line,"DESCRIPTION=",12)||!strncasecmp(line,"IMAGE=",6)||!strncasecmp(line,"PUBLISHER=",10)||!strncasecmp(line,"GENRE=",6)||!strncasecmp(line,"LANGUAGE=",9)){
        // Launcher metadata, not a DOS execution option.
@@ -393,6 +394,7 @@ public:
    cacheData=(uint8_t*)ps_calloc(cacheCount,cacheSize);
    chooseLaunch(path);
    if(!applyProfile(path)){Serial.println("SC035 invalid PRISMA.TXT or executable absent");return;}
+   Serial.printf("PRISMA100 DOS category=%s engine=%s\n",prismaDosClass100(path),classic071?"dos-classic071":"dos-current");
    valid=true;
    Serial.printf("SC027 FAT16 nodes=%u used_clusters=%u PSRAM_metadata=%u\n",count,next-2,unsigned(nodeCapacity*sizeof(Node)+count*6+4*(clusters+2)));
  }
