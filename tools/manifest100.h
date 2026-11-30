@@ -23,14 +23,10 @@ static bool prismaManifestSelfTest100(){
 }
 
 #include <ArduinoJson.h>
-static bool prismaManifestRead100(const char* path,PrismaManifest100& m){
- struct stat st;if(stat(path,&st)!=0||st.st_size<=0||st.st_size>16384)return false;
- FILE* f=fopen(path,"rb");if(!f)return false;
- size_t n=st.st_size;char* buf=(char*)malloc(n+1);if(!buf){fclose(f);return false;}
- bool ok=fread(buf,1,n,f)==n;fclose(f);buf[n]=0;
+static bool prismaManifestParse100(const char* buf,size_t n,PrismaManifest100& m){
+ if(!buf||!n||n>16384)return false;
  JsonDocument doc;
- if(ok)ok=!deserializeJson(doc,buf,n);
- free(buf);if(!ok||!doc.is<JsonObject>())return false;
+ if(deserializeJson(doc,buf,n)||!doc.is<JsonObject>())return false;
  m.id=doc["id"]|"";
  m.version=doc["version"]|"";
  m.kind=doc["kind"]|"";
@@ -39,6 +35,14 @@ static bool prismaManifestRead100(const char* path,PrismaManifest100& m){
  if(!doc["bytes"].is<uint64_t>())return false;
  m.bytes=doc["bytes"].as<uint64_t>();
  return prismaManifestValid100(m);
+}
+static bool prismaManifestRead100(const char* path,PrismaManifest100& m){
+ struct stat st;if(stat(path,&st)!=0||st.st_size<=0||st.st_size>16384)return false;
+ FILE* f=fopen(path,"rb");if(!f)return false;
+ size_t n=st.st_size;char* buf=(char*)malloc(n+1);if(!buf){fclose(f);return false;}
+ bool ok=fread(buf,1,n,f)==n;fclose(f);buf[n]=0;
+ if(ok)ok=prismaManifestParse100(buf,n,m);
+ free(buf);return ok;
 }
 static bool prismaPackagePayload100(const char* id){
  if(!prismaPackageId100(id))return false;
