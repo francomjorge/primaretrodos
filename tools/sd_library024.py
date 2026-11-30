@@ -170,6 +170,11 @@ s=rep(s,'  ConfMan.set("gameid", games[0].gameId, base);',r'''  unsigned chosen=
     if(!found){printf("SC024 SD GAME NO LONGER AVAILABLE\n");return 7;}
   }
   ConfMan.set("gameid", games[chosen].gameId, base);''')
+# Bind the writable save path explicitly to the active target: a persisted
+# configuration can otherwise override DefaultSaveFileManager's default.
+s=rep(s,'  ConfMan.setActiveDomain(base);', '''  ConfMan.setActiveDomain(base);
+  ConfMan.set("savepath", "/saves", base);
+  printf("PRISMA SAVE TARGET %s path=/saves\\\\n",base);''')
 p.write_text(s)
 p=src/"native/components/common/fs.h";s=p.read_text()
 s=rep(s,'\tFSNode(AbstractFSNode *realNode);\n\npublic:',r'''	FSNode(AbstractFSNode *realNode);
