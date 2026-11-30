@@ -105,6 +105,86 @@ msg('Catalogo compartido: '+data.items.length+' entradas | SCUMM omitidos: '+dat
 '''+page[b:]
 (src/"admin_page039.h").write_text('#pragma once\nstatic const char adminPage039[] PROGMEM = R"PRISMADMIN('+page+')PRISMADMIN";\n')
 
+
+# Inventory compressed games separately from executable entries. No attempt
+# to pass ZIP data to the native engines; never extract or delete implicitly.
+rep('static void scanSCUMMRoot(const char* root){',r'''struct PendingZip039 {char path[224];};
+static PendingZip039* pendingZip039[2]={};
+static unsigned pendingCount039[2]={};
+static void pendingRoot039(unsigned system,const char* root){
+    if(!pendingZip039[system])return;
+    DIR* d=opendir(root);if(!d)return;
+    while(auto* e=readdir(d)){
+        const char* n=e->d_name;
+        if(n[0]=='.'||!n[0])continue;
+        const char* ext=strrchr(n,'.');
+        if(!ext||strcasecmp(ext,".zip"))continue;
+        char path[224];int len=snprintf(path,sizeof(path),"%s/%s",root,n);
+        if(len<0||len>=int(sizeof(path))){prisma_diag_line(2,"ZIP REJECT long path %.80s",n);continue;}
+        struct stat st;
+        if(stat(path,&st)!=0||!S_ISREG(st.st_mode))continue;
+        if(pendingCount039[system]>=32){prisma_diag_line(2,"ZIP INVENTORY LIMIT %s",root);break;}
+        snprintf(pendingZip039[system][pendingCount039[system]++].path,sizeof(path),"%s",path);
+        prisma_diag_line(2,"ZIP PENDING %s",path);
+        delay(1);
+    }
+    closedir(d);
+}
+static void scanPending039(unsigned system){
+    pendingCount039[system]=0;
+    if(!mountLibrarySD())return;
+    if(!pendingZip039[system])pendingZip039[system]=(PendingZip039*)heap_caps_calloc(32,sizeof(PendingZip039),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!pendingZip039[system]){prisma_diag_line(2,"ZIP INVENTORY no PSRAM");return;}
+    if(system){pendingRoot039(system,"/sd/DOS");}
+    else{pendingRoot039(system,"/sd/SCUMMVM");pendingRoot039(system,"/sd/roms/scummvm");}
+}
+static const char* pendingName039(unsigned system,unsigned i){
+    const char* p=pendingZip039[system][i].path;
+    const char* n=strrchr(p,'/');return n?n+1:p;
+}
+static void scanSCUMMRoot(const char* root){''')
+rep('static void scanSD(){','static void scanSD(){\n    scanPending039(0);')
+rep('static void scanDosLibrary(int profile){','static void scanDosLibrary(int profile){\n    scanPending039(1);')
+rep('static unsigned libraryCount(){return dosProfile>=0?dosCount:sdCount+1;}',
+    'static unsigned libraryCount(){return dosProfile>=0?dosCount+pendingCount039[1]:sdCount+1+pendingCount039[0];}')
+rep('static void libraryName(unsigned idx,char* out,size_t cap){','''static void libraryName(unsigned idx,char* out,size_t cap){
+    unsigned system=dosProfile>=0?1:0,ready=system?dosCount:sdCount+1;
+    if(idx>=ready&&idx-ready<pendingCount039[system]){snprintf(out,cap,"ZIP: %s",pendingName039(system,idx-ready));return;}''')
+rep('if(dosProfile>=0){dosIndex=index;drawDosDetail();}\n                      else{catalogIndex=index;drawScummDetail();}',
+r'''unsigned ready=dosProfile>=0?dosCount:sdCount+1;
+                      if(index>=ready){prisma_diag_line(2,"ZIP SELECT pending extraction %s",pendingName039(dosProfile>=0?1:0,index-ready));}
+                      else if(dosProfile>=0){dosIndex=index;drawDosDetail();}
+                      else{catalogIndex=index;drawScummDetail();}''')
+rep('RetroUI::text(d,438,y+16,">",2,0x9cfa);','RetroUI::text(d,438,y+16,i>=(dosProfile>=0?dosCount:sdCount+1)?"!":">",2,0x9cfa);')
+rep('snprintf(buf,sizeof(buf),"%u JUEGOS",count);','snprintf(buf,sizeof(buf),"%u JUEGOS / %u ZIP",dosProfile>=0?dosCount:sdCount+1,pendingCount039[dosProfile>=0?1:0]);')
+# Use exactly the device title function for the web, with temporary profile
+# selection restored before returning. Keep ZIP entries non-executable.
+h=header.read_text()
+h=h.replace('static void adminCatalogList(){','static void libraryName(unsigned,char*,size_t);\nstatic void adminCatalogList(){',1)
+a=h.index('    for(unsigned i=0;i<sdCount;i++){',h.index('static void adminCatalogList(){'))
+b=h.index('    adminHttp->sendContent("]}");',a)
+h=h[:a]+r'''    int profile=dosProfile;
+    for(unsigned system=0;system<2;system++){
+        dosProfile=system?0:-1;
+        unsigned ready=system?dosCount:sdCount;
+        for(unsigned i=0;i<ready;i++){
+            char name[128];libraryName(system?i:i+1,name,sizeof(name));
+            String rel=system?String(dosRoots[0]+3)+"/"+dosEntries[i].name:String(sdGames[i].path+3);
+            String item=String(",{\"system\":")+(system?"\"DOS\"":"\"SCUMMVM\"")+",\"name\":"+adminJson(name)+",\"path\":"+adminJson(rel.c_str())+",\"editable\":"+(!system||dosEntries[i].kind==1?"true":"false")+"}";
+            adminHttp->sendContent(item);delay(0);
+        }
+        for(unsigned i=0;i<pendingCount039[system];i++){
+            char name[128];libraryName((system?dosCount:sdCount+1)+i,name,sizeof(name));
+            String item=String(",{\"system\":")+(system?"\"DOS\"":"\"SCUMMVM\"")+",\"name\":"+adminJson(name)+",\"path\":"+adminJson(pendingZip039[system][i].path+3)+",\"editable\":false,\"status\":\"NEEDS_EXTRACT\"}";
+            adminHttp->sendContent(item);delay(0);
+        }
+    }
+    dosProfile=profile;
+'''+h[b:]
+header.write_text(h)
+page=page.replace("row.path.startsWith('@flash/')?' [FLASH]':''","row.path.startsWith('@flash/')?' [FLASH]':row.status==='NEEDS_EXTRACT'?' [EXTRAER]':''")
+(src/"admin_page039.h").write_text('#pragma once\nstatic const char adminPage039[] PROGMEM = R"PRISMADMIN('+page+')PRISMADMIN";\n')
+
 p.write_text(s.replace("SC038-DOS","SC039-DOS"))
 p=src/"retro_ui.h";p.write_text(p.read_text().replace("SC038","SC039"))
 print("SC039: Wi-Fi AP and SD web administration only from Home; restart to release resources")
