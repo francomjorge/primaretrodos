@@ -341,6 +341,20 @@ static void adminNetworkStart(){
           if(!f){adminError(404,"Imagen no disponible");return;}
           adminHttp->streamFile(f,"image/bmp");f.close();
         });
+        adminHttp->on("/api/packages/status",HTTP_GET,[]{
+          DIR* d=opendir("/sd/PRISMA/packages");
+          if(!d){adminError(404,"Inventario no disponible");return;}
+          adminHttp->setContentLength(CONTENT_LENGTH_UNKNOWN);
+          adminHttp->send(200,"application/json","");adminHttp->sendContent("[");
+          bool first=true;unsigned count=0;struct dirent* e;
+          while(count<300&&(e=readdir(d))!=nullptr){
+            String id=e->d_name;if(id=="."||id=="..")continue;
+            String base=String("/sd/PRISMA/packages/")+id;if(!adminDir(base))continue;
+            String item=String(first?"":",")+"{\"id\":"+adminJson(id.c_str())+",\"manifest\":"+(adminExists(base+"/manifest.json")?"true":"false")+",\"signature\":"+(adminExists(base+"/manifest.sig")?"true":"false")+",\"payload\":"+(adminExists(base+"/payload.bin")?"true":"false")+",\"partial\":"+(adminExists(base+"/payload.part")?"true":"false")+"}";
+            adminHttp->sendContent(item);first=false;count++;delay(1);
+          }
+          closedir(d);adminHttp->sendContent("]");adminHttp->sendContent("");
+        });
         adminHttp->onNotFound([]{adminError(404,"No encontrado");});
         adminHttp->begin();
         Serial.printf("SC039 ADMIN SD READY %s %s\n",adminSSID.c_str(),adminIP.c_str());
