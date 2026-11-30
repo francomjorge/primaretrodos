@@ -98,9 +98,36 @@ s=rep(s,"(s.attr[0x12]&15)!=1&&s.w%8==0","(s.attr[0x12]&15)!=1&&s.w%8==0&&!(s.se
 # address zero and 40-word CRTC offset. Other modes retain snapshot fallback.
 s=rep(s,"(s.crt[9]&31)==1&&biosMode>=0x0d","(s.crt[9]&31)==1&&biosMode==0x13&&(s.seq[4]&8)&&s.crt[0x13]==40&&s.crt[12]==0&&s.crt[13]==0")
 
-# Existing dirty inference uses a packed 16-bit linear address, so keep it
-# only for the standard 320x200 chain-4 geometry where it is equivalent.
-s=rep(s,"(s.shift&2)&&s.w%2==0","(s.shift&2)&&s.w==640&&s.h==400&&(s.seq[4]&8)&&s.crt[0x13]==40&&(s.crt[9]&31)==1")
+# Differential raster must use precisely the same address mapping as the
+# corrected snapshot renderer, including doubled planar modes and VGA pitch.
+# Register/palette changes still invalidate the entire frame in prismaCapture.
+d0=s.index("if(!prismaFullRender&&(s.gfx[6]&1)&&s.shift==0",s.index("void Video::prismaRenderSnapshot()"))
+tail="}else prismaSnapshotUpdate(0,0,s.w-1,s.h-1);"
+d1=s.index(tail,d0)+len(tail)
+assert "prismaRangeDirty" in s[d0:d1] and "s.shift&2" in s[d0:d1]
+s=s[:d0]+r'''if(!prismaFullRender&&(s.gfx[6]&1)&&s.shift==0&&(s.attr[0x12]&15)!=1){
+              const unsigned xs=(s.seq[1]&8)?2:1,ys=(s.crt[9]&128)?2:1;
+              if(s.w%(xs*8))prismaSnapshotUpdate(0,0,s.w-1,s.h-1);
+              else{
+                const unsigned pitch=s.w/(xs*8),start=(unsigned(s.crt[12])<<8)|s.crt[13];
+                for(unsigned y=0;y<s.h;y+=ys){
+                  const unsigned base=(start+(y/ys)*pitch)&65535;
+                  bool dirty=false;
+                  for(unsigned p=0;p<4&&!dirty;p++)dirty=prismaRangeDirty(p,base,pitch);
+                  if(dirty){unsigned end=y+ys-1;if(end>=s.h)end=s.h-1;prismaSnapshotUpdate(0,y,s.w-1,end);}
+                }
+              }
+            }else if(!prismaFullRender&&(s.gfx[6]&1)&&(s.shift&2)){
+              const unsigned ys=(s.crt[9]&31)+1,width=(s.w+1)/2;
+              const unsigned span=(width+3)/4,pitch=s.crt[0x13]?unsigned(s.crt[0x13])*2:span;
+              const unsigned start=(unsigned(s.crt[12])<<8)|s.crt[13];
+              for(unsigned y=0;y<s.h;y+=ys){
+                const unsigned base=(start+(y/ys)*pitch)&65535;
+                bool dirty=false;
+                for(unsigned p=0;p<4&&!dirty;p++)dirty=prismaRangeDirty(p,base,span);
+                if(dirty){unsigned end=y+ys-1;if(end>=s.h)end=s.h-1;prismaSnapshotUpdate(0,y,s.w-1,end);}
+              }
+            }else prismaSnapshotUpdate(0,0,s.w-1,s.h-1);'''+s[d1:]
 s=rep(s,"const uint8_t biosMode=s.bios;",r'''const uint8_t biosMode=s.bios;
             static uint8_t oldRegs[12]={};
             static bool firstGeometry=true;
