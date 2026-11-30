@@ -15,12 +15,12 @@ static void prismaLibraryScan(const char* root,const char* system,PrismaLibraryS
         if(e->d_name[0]=='.')continue;
         char path[384];int n=snprintf(path,sizeof(path),"%s/%s",root,e->d_name);
         struct stat st;
-        if(n<0||n>=int(sizeof(path))||lstat(path,&st)!=0||!S_ISDIR(st.st_mode))continue;
+        if(n<0||n>=int(sizeof(path))||stat(path,&st)!=0||!S_ISDIR(st.st_mode))continue;
         if(!strcmp(system,"DOS")&&(!strcasecmp(e->d_name,"XT")||!strcasecmp(e->d_name,"386")||!strcasecmp(e->d_name,"486"))){prismaLibraryScan(path,system,stats,depth+1);continue;}
         stats.found++;
         char meta[416];n=snprintf(meta,sizeof(meta),"%s/PRISMA.TXT",path);
         if(n<0||n>=int(sizeof(meta))){stats.errors++;continue;}
-        if(lstat(meta,&st)==0){stats.existing++;continue;}
+        if(stat(meta,&st)==0){stats.existing++;continue;}
         if(errno!=ENOENT){stats.errors++;continue;}
         char title[96];snprintf(title,sizeof(title),"%s",e->d_name);
         for(char* c=title;*c;c++)if(*c=='\r'||*c=='\n'||(unsigned char)*c<32)*c=' ';
