@@ -35,7 +35,8 @@ static constexpr GameMeta gameMeta[]={
     {"loom","Loom","","1990","Lucasfilm Games","Bobbin utiliza la musica","para transformar su mundo."},
     {"indy3","Indiana Jones","The Last Crusade","1989","Lucasfilm Games","Una aventura en busca","del Santo Grial."},
     {"zak","Zak McKracken","and the Alien Mindbenders","1988","Lucasfilm Games","Un periodista descubre","una conspiracion alienigena."},
-    {"maniac","Maniac Mansion","","1987","Lucasfilm Games","Un grupo de amigos entra","en una mansion misteriosa."}
+    {"maniac","Maniac Mansion","","1987","Lucasfilm Games","Un grupo de amigos entra","en una mansion misteriosa."},
+    {"ft","Full Throttle","","1995","LucasArts","Aventura SCUMM v7","Compatibilidad por validar."}
 };
 static const GameMeta* findGameMeta(const char* id){
     for(const auto& m:gameMeta)if(!strcmp(id,m.id))return &m;
@@ -168,11 +169,12 @@ s='extern "C" void prisma_game_choice(char*,char*);\nextern "C" bool prisma_game
 s=rep(s,'    snprintf(base,sizeof(base),"monkey1");\n    snprintf(dir,sizeof(dir),"/flash/roms/scummvm/monkey1");','    prisma_game_choice(base,dir);')
 # Expose construction from a POSIX node without initializing g_system or the engine.
 # The detector uses FSNode streams, and its warning path tolerates g_system==nullptr.
-s=rep(s,'void select_game() {',r'''static bool prismaSupportedGame(const DetectedGame& g){
+s=rep(s,'void select_game() {',r'''extern "C" void prisma_diag_line(int,const char*,...);
+static bool prismaSupportedGame(const DetectedGame& g){
     const Common::String& id=g.gameId;
     if(g.platform!=Common::kPlatformDOS&&g.platform!=Common::kPlatformUnknown)return false;
     return id=="monkey"||id=="monkey2"||id=="tentacle"||id=="atlantis"||id=="samnmax"
-        ||id=="loom"||id=="indy3"||id=="zak"||id=="maniac";
+        ||id=="loom"||id=="indy3"||id=="zak"||id=="maniac"||id=="ft";
 }
 extern "C" bool prisma_detect_sd(const char* path,char* out,unsigned cap){
     if(!path||!out||!cap)return false;
@@ -182,7 +184,9 @@ extern "C" bool prisma_detect_sd(const char* path,char* out,unsigned cap){
     if(!folder.isDirectory()||!folder.getChildren(files,Common::FSNode::kListAll))return false;
     Scumm::ScummMetaEngine detector;
     DetectedGames games=detector.detectGames(files);
+    prisma_diag_line(2,"SCUMM NATIVE DETECT path=%s matches=%u",path,(unsigned)games.size());
     for(unsigned i=0;i<games.size();i++){
+        prisma_diag_line(2,"SCUMM MATCH id=%s platform=%d allowed=%d",games[i].gameId.c_str(),(int)games[i].platform,prismaSupportedGame(games[i]));
         if(!prismaSupportedGame(games[i]))continue;
         snprintf(out,cap,"%s",games[i].gameId.c_str());
         return true;
