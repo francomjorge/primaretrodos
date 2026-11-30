@@ -8,3 +8,6 @@ Baseline: 1.0.6, `6a0da904c92618b33d9e80dc9d69dc160e685703`, run 46351078306 suc
 
 - R42: `231806e249ab22db722548f7c8a682f2025d5b33`, run [46460324872](https://github.com/francomjorge/primaretrodos/actions/runs/46460324872), FAILED: platform_library025.py GameInfo literal anchor absent in generated source. No artifact accepted.
 - R43 corrective attempt: `823f49ad88bfb82377cb2497fb6a633e2d6f6047`, CI pending. Scope GameInfo layout anchor only; no partition or DOS changes. Physical validation pending.
+
+- R57: `394afc26e29f8ede3965ebc39a9635dc4a634833`, run 46498809692 SUCCESS; artifact 15417640660 metadata verified; hardware pending.
+- P0 correction `47b0cea5f24029513540bfc22e90e84d154cdde9`: flash Monkey1 previously selected SD saves when mounted. Explicitly retain /saves and log target. CI pending visibility. Test new save/load/reboot with SD inserted and removed. No migration or partition changes.
