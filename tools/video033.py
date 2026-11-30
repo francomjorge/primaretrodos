@@ -57,18 +57,66 @@ a=rep(a,"case VGA_MODE_GRAPHICS_4BPP:",r'''case VGA_MODE_GRAPHICS_4BPP:
       break;
     }
 ''')
+
+# Replace only the 256-color snapshot raster. Address each VGA plane in its
+# own 64 KiB space, use the CRTC line pitch (80 bytes/plane in mode 13h),
+# clip partial scanlines, and stage output in internal RAM before PSRAM.
+v0=a.index("case VGA_MODE_GRAPHICS_8BPP:")
+v1=a.index("case VGA_MODE_GRAPHICS_4BPP:",v0)
+a=a[:v0]+r'''case VGA_MODE_GRAPHICS_8BPP:
+    {
+      const unsigned nativeWidth=(vga_w+xscanpixels-1)/xscanpixels;
+      const unsigned pitch=vga_crtcd[0x13]?unsigned(vga_crtcd[0x13])*2:(nativeWidth+3)/4;
+      static uint16_t* row=nullptr;
+      static bool tried=false;
+      if(!tried){tried=true;row=(uint16_t*)heap_caps_malloc(VGA_FRAMEBUFFER_WIDTH*sizeof(uint16_t),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);}
+      for(unsigned dy=start_y;dy<=end_y;dy++){
+        uint16_t* target=vga_framebuffer+dy*VGA_FRAMEBUFFER_WIDTH;
+        if(dy>start_y&&dy/yscanpixels==(dy-1)/yscanpixels){
+          memcpy(target+start_x,target-VGA_FRAMEBUFFER_WIDTH+start_x,(end_x-start_x+1)*sizeof(uint16_t));
+          if(start_x==0&&end_x+1==vga_w)prismaScaleAlias[dy]=uint16_t(dy);
+          continue;
+        }
+        uint16_t* dst=row?row:target;
+        unsigned base=(startaddr+(dy/yscanpixels)*pitch)&65535;
+        for(unsigned dx=start_x;dx<=end_x;){
+          unsigned sx=dx/xscanpixels;
+          unsigned stop=(sx+1)*xscanpixels;if(stop>end_x+1)stop=end_x+1;
+          uint16_t color=vgaColor[vga_RAM[sx&3][(base+(sx>>2))&65535]];
+          while(dx<stop)dst[dx++]=color;
+        }
+        if(row)memcpy(target+start_x,row+start_x,(end_x-start_x+1)*sizeof(uint16_t));
+      }
+    }
+    break;
+  '''+a[v1:]
+
 s=s[:start]+a+s[end:]
 # Dirty row inference is not valid for scan-doubled planar geometry.
 s=rep(s,"(s.attr[0x12]&15)!=1&&s.w%8==0","(s.attr[0x12]&15)!=1&&s.w%8==0&&!(s.seq[1]&8)&&!(s.crt[9]&128)")
 # Native optimized path assumes standard BIOS mode 13h, chain-4, start
 # address zero and 40-word CRTC offset. Other modes retain snapshot fallback.
 s=rep(s,"(s.crt[9]&31)==1&&biosMode>=0x0d","(s.crt[9]&31)==1&&biosMode==0x13&&(s.seq[4]&8)&&s.crt[0x13]==40&&s.crt[12]==0&&s.crt[13]==0")
+
+# Existing dirty inference uses a packed 16-bit linear address, so keep it
+# only for the standard 320x200 chain-4 geometry where it is equivalent.
+s=rep(s,"(s.shift&2)&&s.w%2==0","(s.shift&2)&&s.w==640&&s.h==400&&(s.seq[4]&8)&&s.crt[0x13]==40&&(s.crt[9]&31)==1")
 s=rep(s,"const uint8_t biosMode=s.bios;",r'''const uint8_t biosMode=s.bios;
-            static uint32_t lastGeometry=0xffffffff;
-            uint32_t geometry=uint32_t(biosMode)|(uint32_t(s.shift)<<8)|(uint32_t(s.seq[1])<<10)|(uint32_t(s.crt[9])<<18);
-            if(geometry!=lastGeometry){
-              lastGeometry=geometry;
-              printf("SC033 VGA bios=%02x size=%ux%u shift=%u seq1=%02x seq4=%02x crt9=%02x offset=%u start=%04x\n",biosMode,s.w,s.h,s.shift,s.seq[1],s.seq[4],s.crt[9],s.crt[0x13],(unsigned(s.crt[12])<<8)|s.crt[13]);
+            static uint8_t oldRegs[12]={};
+            static bool firstGeometry=true;
+            static unsigned framesSinceLog=0;
+            const bool cga=(s.gfx[6]&0x0d)==0x0d&&biosMode>=4&&biosMode<=6;
+            const uint8_t regs[]={biosMode,uint8_t(s.shift),s.seq[1],s.seq[4],s.crt[9],s.crt[0x13],s.crt[12],s.crt[13],s.gfx[6],s.attr[0x12],s.attr[0x10],s.attr[0x13]};
+            const bool changed=firstGeometry||memcmp(oldRegs,regs,sizeof(regs));
+            if(changed||++framesSinceLog>=120){
+              firstGeometry=false;framesSinceLog=0;memcpy(oldRegs,regs,sizeof(regs));
+              unsigned unique=0;
+              for(unsigned i=0;i<256;i++){bool seen=false;for(unsigned j=0;j<i;j++)if(s.palette[i]==s.palette[j]){seen=true;break;}if(!seen)++unique;}
+              const char* mode=!(s.gfx[6]&1)?"TEXT":cga?"CGA":(s.shift&2)?"VGA8":(s.shift==0)?"PLANAR":"SHIFT2";
+              debug042Logf("SC033 VGA bios=%02x mode=%s size=%ux%u shift=%u chain4=%d offset=%u start=%04x palette_unique=%u",biosMode,mode,s.w,s.h,s.shift,!!(s.seq[4]&8),s.crt[0x13],(unsigned(s.crt[12])<<8)|s.crt[13],unique);
+              debug042Logf("VGA REGS gfx6=%02x seq1=%02x seq4=%02x crt9=%02x attr10=%02x attr12=%02x pan=%02x BDA487=%02x BDA48a=%02x",s.gfx[6],s.seq[1],s.seq[4],s.crt[9],s.attr[0x10],s.attr[0x12],s.attr[0x13],vm.memory.RAM[0x487],vm.memory.RAM[0x48a]);
             }''')
+s="extern void debug042Logf(const char*,...);\n"+s
+
 p.write_text(s)
 print("SC033 VGA: explicit doubled planar rows, standard-only fused path, mode diagnostics")
