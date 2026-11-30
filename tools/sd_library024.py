@@ -75,6 +75,7 @@ static void scanSD(){
         }
     }
 }
+extern "C" void prisma_diag_line(int,const char*,...);
 // Select storage once per launch; never switch mid-game.
 static bool sdSaveReady=false;
 extern "C" bool prisma_sd_save_ready(){return sdSaveReady;}
@@ -86,7 +87,7 @@ extern "C" const char* prisma_save_path(){
         struct stat st;
         if(stat("/sd/PRISMA/saves",&st)==0&&S_ISDIR(st.st_mode)){
             const char* probe="/sd/PRISMA/saves/.prisma-write-test";
-            FILE* f=fopen(probe,"wb");
+            FILE* f=fopen(probe,"wx");
             if(f){
                 bool ok=fwrite("PRISMA",1,6,f)==6;
                 if(fflush(f)!=0)ok=false;
