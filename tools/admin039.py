@@ -106,8 +106,8 @@ msg('Catalogo compartido: '+data.items.length+' entradas | SCUMM omitidos: '+dat
 (src/"admin_page039.h").write_text('#pragma once\nstatic const char adminPage039[] PROGMEM = R"PRISMADMIN('+page+')PRISMADMIN";\n')
 
 
-# Inventory compressed games separately from executable entries. No attempt
-# to pass ZIP data to the native engines; never extract or delete implicitly.
+# Keep only extracted folders in the pending game inventory. Raw ZIP files
+# remain available in the file browser; never extract or delete implicitly.
 rep('static void scanSCUMMRoot(const char* root){',r'''struct PendingZip039 {char path[224];bool archive;};
 static PendingZip039* pendingZip039[2]={};
 static unsigned pendingCount039[2]={};
@@ -123,11 +123,11 @@ static void pendingRoot039(unsigned system,const char* root){
         if(len<0||len>=int(sizeof(path))){prisma_diag_line(2,"ZIP REJECT long path %.80s",n);continue;}
         struct stat st;
         if(stat(path,&st)!=0)continue;
-        if(!(archive&&S_ISREG(st.st_mode))){
-            if(system||!S_ISDIR(st.st_mode))continue;
+        if(system||!S_ISDIR(st.st_mode))continue;
+        {
             archive=false;
             bool recognized=false;
-            for(unsigned j=0;j<sdCount;j++)if(!strcasecmp(sdGames[j].path,path)){recognized=true;break;}
+            for(unsigned j=0;j<sdCount;j++)if(!strcasecmp(sdGames[j].path,path)||(!strncasecmp(sdGames[j].path,path,strlen(path))&&sdGames[j].path[strlen(path)]=='/')){recognized=true;break;}
             if(recognized)continue;
         }
         if(pendingCount039[system]>=64){prisma_diag_line(2,"CATALOG PENDING LIMIT %s",root);break;}
@@ -143,8 +143,7 @@ static void scanPending039(unsigned system){
     if(!mountLibrarySD())return;
     if(!pendingZip039[system])pendingZip039[system]=(PendingZip039*)heap_caps_calloc(64,sizeof(PendingZip039),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!pendingZip039[system]){prisma_diag_line(2,"ZIP INVENTORY no PSRAM");return;}
-    if(system){pendingRoot039(system,"/sd/DOS");}
-    else{pendingRoot039(system,"/sd/SCUMMVM");pendingRoot039(system,"/sd/roms/scummvm");}
+    if(!system){pendingRoot039(system,"/sd/SCUMMVM");pendingRoot039(system,"/sd/roms/scummvm");}
 }
 static const char* pendingName039(unsigned system,unsigned i){
     const char* p=pendingZip039[system][i].path;
@@ -192,6 +191,56 @@ h=h[:a]+r'''    int profile=dosProfile;
 '''+h[b:]
 header.write_text(h)
 page=page.replace("row.path.startsWith('@flash/')?' [FLASH]':''","row.path.startsWith('@flash/')?' [FLASH]':row.status==='NEEDS_EXTRACT'?' [EXTRAER]':row.status==='NOT_RECOGNIZED'?' [REVISAR]':''")
+(src/"admin_page039.h").write_text('#pragma once\nstatic const char adminPage039[] PROGMEM = R"PRISMADMIN('+page+')PRISMADMIN";\n')
+
+
+# A common extraction layout has one additional wrapper directory. Only
+# accept a unique native match, and use its actual data directory at launch.
+rep('static void scanSCUMMRoot(const char* root){',r'''static bool detectExtracted039(char* path,size_t cap,char* id,unsigned idCap){
+    if(prisma_detect_sd(path,id,idCap))return true;
+    DIR* d=opendir(path);
+    if(!d){prisma_diag_line(2,"SCUMM DETECT opendir failed %s errno=%d",path,errno);return false;}
+    char winner[224]={},winnerId[24]={};unsigned matches=0,visited=0;
+    bool incomplete=false;
+    while(auto* e=readdir(d)){
+        if(e->d_name[0]=='.')continue;
+        char child[224];int n=snprintf(child,sizeof(child),"%s/%s",path,e->d_name);
+        if(n<0||n>=int(sizeof(child)))continue;
+        struct stat st;if(stat(child,&st)!=0||!S_ISDIR(st.st_mode))continue;
+        if(++visited>32){incomplete=true;break;}
+        char detected[24]={};
+        if(prisma_detect_sd(child,detected,sizeof(detected))){
+            if(++matches==1){snprintf(winner,sizeof(winner),"%s",child);snprintf(winnerId,sizeof(winnerId),"%s",detected);}
+            else break;
+        }
+        delay(1);
+    }
+    closedir(d);
+    if(matches!=1||incomplete){
+        prisma_diag_line(2,"SCUMM WRAPPER rejected path=%s matches=%u limit=%d",path,matches,incomplete);return false;
+    }
+    if(strlen(winner)>=cap||strlen(winnerId)>=idCap)return false;
+    prisma_diag_line(2,"SCUMM WRAPPER resolved %s -> %s id=%s",path,winner,winnerId);
+    snprintf(path,cap,"%s",winner);snprintf(id,idCap,"%s",winnerId);return true;
+}
+static void scanSCUMMRoot(const char* root){''')
+rep('if(!prisma_detect_sd(path,id,sizeof(id))||!findGameMeta(id))','if(!detectExtracted039(path,sizeof(path),id,sizeof(id))||!findGameMeta(id))')
+# Keep full launch path and return code in the existing persistent diagnostic.
+rep('    int rc=prisma_scumm_run();',r'''    char launchTarget[256]={},launchPath[256]={};
+    prisma_game_choice(launchTarget,launchPath);
+    prisma_diag_line(2,"SCUMM START target=%s path=%s id=%s",launchTarget,launchPath,prisma_selected_id());
+    int rc=prisma_scumm_run();
+    prisma_diag_line(2,"SCUMM RETURN rc=%d target=%s path=%s",rc,launchTarget,launchPath);''')
+# Revision polling: refresh web picker only after successful writes, never
+# run a detector continuously while the browser is idle.
+h=header.read_text()
+h=h.replace('static void adminCatalogChanged(){adminCatalogDirty=true;adminCatalogChangedAt=millis();}',
+            'static uint32_t adminCatalogRevision=0;\nstatic void adminCatalogChanged(){adminCatalogDirty=true;adminCatalogChangedAt=millis();++adminCatalogRevision;}',1)
+h=h.replace('adminHttp->on("/api/catalog",HTTP_GET,adminCatalogList);',
+            'adminHttp->on("/api/catalog",HTTP_GET,adminCatalogList);\n        adminHttp->on("/api/catalog/revision",HTTP_GET,[]{adminHttp->sendHeader("Cache-Control","no-store");adminHttp->send(200,"text/plain",String(adminCatalogRevision));});',1)
+header.write_text(h)
+page=page.replace("async function scan040(){","let catalogRevision039=null;\nasync function scan040(){\ncatalogRevision039=await(await req('catalog/revision')).text();",1)
+page=page.replace("async function loadGame040(","setInterval(async()=>{if(busy||$('catalogPanel040').hidden)return;try{let v=await(await req('catalog/revision')).text();if(v!==catalogRevision039)await run(scan040)}catch(e){}},3000);\nasync function loadGame040(",1)
 (src/"admin_page039.h").write_text('#pragma once\nstatic const char adminPage039[] PROGMEM = R"PRISMADMIN('+page+')PRISMADMIN";\n')
 
 p.write_text(s.replace("SC038-DOS","SC039-DOS"))
