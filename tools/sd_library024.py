@@ -75,6 +75,34 @@ static void scanSD(){
         }
     }
 }
+// Select storage once per launch; never switch mid-game.
+static bool sdSaveReady=false;
+extern "C" bool prisma_sd_save_ready(){return sdSaveReady;}
+extern "C" const char* prisma_save_path(){
+    sdSaveReady=false;
+    if(sdMounted){
+        mkdir("/sd/PRISMA",0775);
+        mkdir("/sd/PRISMA/saves",0775);
+        struct stat st;
+        if(stat("/sd/PRISMA/saves",&st)==0&&S_ISDIR(st.st_mode)){
+            const char* probe="/sd/PRISMA/saves/.prisma-write-test";
+            FILE* f=fopen(probe,"wb");
+            if(f){
+                bool ok=fwrite("PRISMA",1,6,f)==6;
+                if(fflush(f)!=0)ok=false;
+                if(fclose(f)!=0)ok=false;
+                if(ok){
+                    char b[6];f=fopen(probe,"rb");
+                    if(f){ok=fread(b,1,6,f)==6&&!memcmp(b,"PRISMA",6);fclose(f);}
+                    else ok=false;
+                }
+                remove(probe);sdSaveReady=ok;
+            }
+        }
+    }
+    prisma_diag_line(2,"SAVE STORAGE SD probe=%d path=%s",sdSaveReady,sdSaveReady?"/sd/PRISMA/saves":"/saves");
+    return sdSaveReady?"/sd/PRISMA/saves":"/saves";
+}
 extern "C" bool prisma_game_from_sd(){return catalogIndex>0&&catalogIndex<=sdCount;}
 extern "C" const char* prisma_selected_id(){return prisma_game_from_sd()?sdGames[catalogIndex-1].id:"monkey";}
 extern "C" void prisma_game_choice(char* target,char* path){
@@ -135,7 +163,7 @@ s=rep(s,'    RetroUI::center(lcd,240,350,action==1?"GUARDANDO PARTIDA":"CARGANDO
 p.write_text(s.replace("SC023","SC024"))
 p=src/"retro_ui.h";p.write_text(p.read_text().replace("SC023","SC024"))
 p=src/"native/main/main.cpp";s=p.read_text()
-s='extern "C" void prisma_game_choice(char*,char*);\nextern "C" bool prisma_game_from_sd();\nextern "C" const char* prisma_selected_id();\n#include "backends/fs/posix/posix-fs.h"\n'+s
+s='extern "C" void prisma_game_choice(char*,char*);\nextern "C" bool prisma_game_from_sd();\nextern "C" const char* prisma_selected_id();\nextern "C" const char* prisma_save_path();\n#include "backends/fs/posix/posix-fs.h"\n'+s
 s=rep(s,'    snprintf(base,sizeof(base),"monkey1");\n    snprintf(dir,sizeof(dir),"/flash/roms/scummvm/monkey1");','    prisma_game_choice(base,dir);')
 # Expose construction from a POSIX node without initializing g_system or the engine.
 # The detector uses FSNode streams, and its warning path tolerates g_system==nullptr.
@@ -173,8 +201,9 @@ s=rep(s,'  ConfMan.set("gameid", games[0].gameId, base);',r'''  unsigned chosen=
 # Bind the writable save path explicitly to the active target: a persisted
 # configuration can otherwise override DefaultSaveFileManager's default.
 s=rep(s,'  ConfMan.setActiveDomain(base);', '''  ConfMan.setActiveDomain(base);
-  ConfMan.set("savepath", "/saves", base);
-  printf("PRISMA SAVE TARGET %s path=/saves\\\\n",base);''')
+  const char* savePath=prisma_save_path();
+  ConfMan.set("savepath", savePath, base);
+  printf("PRISMA SAVE TARGET %s path=%s\\\\n",base,savePath);''')
 p.write_text(s)
 p=src/"native/components/common/fs.h";s=p.read_text()
 s=rep(s,'\tFSNode(AbstractFSNode *realNode);\n\npublic:',r'''	FSNode(AbstractFSNode *realNode);
@@ -188,6 +217,7 @@ p=src/"native/components/backends/platform/esp32/osystem-sdcard.cpp";s=p.read_te
 s=rep(s,'static bool mounted=false,savesMounted=false;','extern "C" bool prisma_game_from_sd();\nstatic bool mounted=false,savesMounted=false;')
 s=rep(s,'    if(mounted)return true;','    if(mounted)return true;')
 s=rep(s,'mounted=err==ESP_OK;if(mounted)mountSaves();return mounted;','mounted=err==ESP_OK;mountSaves();return mounted||prisma_game_from_sd();')
+s=rep(s,'extern "C" bool prisma_save_ready(){return savesMounted;}','extern "C" bool prisma_sd_save_ready();\nextern "C" bool prisma_save_ready(){return prisma_sd_save_ready()||savesMounted;}')
 p.write_text(s)
 # Guard against any detector variant that requests more than our current buffer.
 p=src/"native/components/backends/platform/esp32/osystem_gfx.cpp";s=p.read_text()
