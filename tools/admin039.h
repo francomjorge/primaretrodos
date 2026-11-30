@@ -206,6 +206,24 @@ static void adminNetworkStart(){
           snprintf(b,sizeof(b),"{\"token\":\"%s\",\"total\":%llu,\"free\":%llu,\"sd\":%s,\"heap\":%u,\"psram\":%u}",adminToken.c_str(),(unsigned long long)total,(unsigned long long)(total>used?total-used:0),sdMounted?"true":"false",ESP.getFreeHeap(),ESP.getFreePsram());
           adminHttp->send(200,"application/json",b);
         });
+        adminHttp->on("/api/internal/list",HTTP_GET,[]{
+          String rel=adminHttp->arg("path"),p;
+          if(!adminPath(rel,p,true)){adminError(400,"Ruta invalida");return;}
+          p="/flash"+(rel=="/"?String(""):rel);
+          DIR* d=opendir(p.c_str());if(!d){adminError(404,"Memoria interna no montada o carpeta ausente");return;}
+          adminHttp->setContentLength(CONTENT_LENGTH_UNKNOWN);
+          adminHttp->send(200,"application/json; charset=utf-8","");
+          adminHttp->sendContent("[");bool first=true;
+          while(auto* e=readdir(d)){
+            if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+            String child=p+"/"+e->d_name;struct stat st;if(stat(child.c_str(),&st)!=0)continue;
+            if(!first)adminHttp->sendContent(",");first=false;
+            char size[40];snprintf(size,sizeof(size),"%llu",(unsigned long long)st.st_size);
+            adminHttp->sendContent("{\"name\":"+adminJson(e->d_name)+",\"dir\":"+(S_ISDIR(st.st_mode)?"true":"false")+",\"size\":"+size+"}");
+            delay(0);
+          }
+          closedir(d);adminHttp->sendContent("]");adminHttp->sendContent("");
+        });
         adminHttp->on("/api/list",HTTP_GET,adminList);
         adminHttp->on("/api/text",HTTP_GET,adminReadText);
         adminHttp->on("/api/text",HTTP_POST,adminSaveText);
