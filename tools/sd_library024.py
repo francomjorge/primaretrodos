@@ -93,7 +93,8 @@ extern "C" const char* prisma_save_path(){
         mkdir("/sd/PRISMA/saves",0775);
         struct stat st;
         if(stat("/sd/PRISMA/saves",&st)==0&&S_ISDIR(st.st_mode)){
-            const char* probe="/sd/PRISMA/saves/.prisma-write-test";
+            char probe[96];
+            snprintf(probe,sizeof(probe),"/sd/PRISMA/saves/.prisma-write-test-%08lx",(unsigned long)esp_random());
             FILE* f=fopen(probe,"wx");
             if(f){
                 bool ok=fwrite("PRISMA",1,6,f)==6;
