@@ -111,7 +111,9 @@ jobs:
           python "$GITHUB_WORKSPACE/tools/engine038.py" .
       - name: Compile both native engines
         working-directory: retro/firmware/s3-4848-retro
-        run: pio run -e esp32-4848s040
+        run: |
+          pio pkg install -e esp32-4848s040 --library 'bblanchon/ArduinoJson@7.4.2'
+          pio run -e esp32-4848s040
       - name: Package and verify 16 MiB raw image
         working-directory: retro/firmware/s3-4848-retro
         run: |
