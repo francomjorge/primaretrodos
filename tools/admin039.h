@@ -341,6 +341,9 @@ static void adminNetworkStart(){
           if(!f){adminError(404,"Imagen no disponible");return;}
           adminHttp->streamFile(f,"image/bmp");f.close();
         });
+        adminHttp->on("/api/packages/capabilities",HTTP_GET,[]{
+          adminHttp->send(200,"application/json","{\"inventory\":true,\"signedInstall\":false,\"download\":false,\"ota\":false,\"reason\":\"Trusted key and OTA layout not provisioned\"}");
+        });
         adminHttp->on("/api/packages/status",HTTP_GET,[]{
           DIR* d=opendir("/sd/PRISMA/packages");
           if(!d){adminError(404,"Inventario no disponible");return;}
