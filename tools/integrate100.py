@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys, shutil
 src=Path(sys.argv[1])/"src"
-for name in ("storage100.h","library100.h","package100.h"):
+for name in ("storage100.h","library100.h","package100.h","manifest100.h"):
     shutil.copyfile(Path(__file__).parent/name,src/name)
 p=src/"main.cpp";s=p.read_text()
 def rep(a,b):
@@ -11,6 +11,7 @@ def rep(a,b):
 rep("static void homeUI(){",'''#include "storage100.h"
 #include "library100.h"
 #include "package100.h"
+#include "manifest100.h"
 static bool storage100Ready=false;
 static bool storage100Run(){
     if(!prismaStorageInit())return false;
@@ -19,6 +20,7 @@ static bool storage100Run(){
     prismaLibraryScan("/sd/SCUMMVM","SCUMMVM",stats);
     Serial.printf("PRISMA100 STORAGE found=%u created=%u existing=%u errors=%u\\n",stats.found,stats.created,stats.existing,stats.errors);
     Serial.printf("PRISMA100 SHA256 selftest=%s\\n",prismaPackageHashSelfTest100()?"OK":"FAIL");
+    Serial.printf("PRISMA100 MANIFEST selftest=%s\\n",prismaManifestSelfTest100()?"OK":"FAIL");
     auto packages=prismaPackageScan100();
     Serial.printf("PRISMA100 PACKAGES staged=%u invalid=%u errors=%u\\n",packages.staged,packages.invalid,packages.errors);
     return stats.errors==0;
