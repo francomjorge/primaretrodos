@@ -36,7 +36,8 @@ static constexpr GameMeta gameMeta[]={
     {"indy3","Indiana Jones","The Last Crusade","1989","Lucasfilm Games","Una aventura en busca","del Santo Grial."},
     {"zak","Zak McKracken","and the Alien Mindbenders","1988","Lucasfilm Games","Un periodista descubre","una conspiracion alienigena."},
     {"maniac","Maniac Mansion","","1987","Lucasfilm Games","Un grupo de amigos entra","en una mansion misteriosa."},
-    {"ft","Full Throttle","","1995","LucasArts","Aventura SCUMM v7","Compatibilidad por validar."}
+    {"ft","Full Throttle","","1995","LucasArts","Aventura SCUMM v7","Compatibilidad por validar."},
+    {"dig","The Dig","","1995","LucasArts","Aventura SCUMM v7","Compatibilidad por validar."}
 };
 static const GameMeta* findGameMeta(const char* id){
     for(const auto& m:gameMeta)if(!strcmp(id,m.id))return &m;
@@ -174,17 +175,22 @@ static bool prismaSupportedGame(const DetectedGame& g){
     const Common::String& id=g.gameId;
     if(g.platform!=Common::kPlatformDOS&&g.platform!=Common::kPlatformUnknown)return false;
     return id=="monkey"||id=="monkey2"||id=="tentacle"||id=="atlantis"||id=="samnmax"
-        ||id=="loom"||id=="indy3"||id=="zak"||id=="maniac"||id=="ft";
+        ||id=="loom"||id=="indy3"||id=="zak"||id=="maniac"||id=="ft"||id=="dig";
 }
 extern "C" bool prisma_detect_sd(const char* path,char* out,unsigned cap){
     if(!path||!out||!cap)return false;
     out[0]=0;
     Common::FSNode folder=Common::FSNode::prismaFromBackend(new POSIXFilesystemNode(path));
     Common::FSList files;
-    if(!folder.isDirectory()||!folder.getChildren(files,Common::FSNode::kListAll))return false;
+    if(!folder.isDirectory()||!folder.getChildren(files,Common::FSNode::kListAll)){prisma_diag_line(2,"SCUMM DETECT directory unreadable %s",path);return false;}
     Scumm::ScummMetaEngine detector;
     DetectedGames games=detector.detectGames(files);
-    prisma_diag_line(2,"SCUMM NATIVE DETECT path=%s matches=%u",path,(unsigned)games.size());
+    prisma_diag_line(2,"SCUMM NATIVE DETECT path=%s matches=%u files=%u",path,(unsigned)games.size(),(unsigned)files.size());
+    if(games.empty()){
+        unsigned shown=0;
+        for(Common::FSList::const_iterator i=files.begin();i!=files.end()&&shown<32;++i,++shown)
+            prisma_diag_line(2,"SCUMM DATA %s %s",i->isDirectory()?"DIR":"FILE",i->getName().c_str());
+    }
     for(unsigned i=0;i<games.size();i++){
         prisma_diag_line(2,"SCUMM MATCH id=%s platform=%d allowed=%d",games[i].gameId.c_str(),(int)games[i].platform,prismaSupportedGame(games[i]));
         if(!prismaSupportedGame(games[i]))continue;
@@ -209,6 +215,25 @@ s=rep(s,'  ConfMan.setActiveDomain(base);', '''  ConfMan.setActiveDomain(base);
   const char* savePath=prisma_save_path();
   ConfMan.set("savepath", savePath, base);
   printf("PRISMA SAVE TARGET %s path=%s\\\\n",base,savePath);''')
+
+# Preserve the detected platform/language instead of forcing Unknown into
+# createInstance. This is essential for DOS resource variants and CD games.
+s=rep(s,'  ConfMan.set("language", Common::getLanguageCode(language), base);',
+      '  ConfMan.removeKey("language", base);')
+s=rep(s,'  ConfMan.set("platform", Common::getPlatformCode(platform), base);',
+      '  ConfMan.removeKey("platform", base);')
+s=rep(s,'  ConfMan.set("gameid", games[chosen].gameId, base);',r'''  const DetectedGame& detected=games[chosen];
+  ConfMan.set("gameid", detected.gameId, base);
+  if(detected.language!=Common::UNK_LANG)ConfMan.set("language", Common::getLanguageCode(detected.language), base);
+  if(detected.platform!=Common::kPlatformUnknown)ConfMan.set("platform", Common::getPlatformCode(detected.platform), base);
+  prisma_diag_line(2,"SCUMM LAUNCH id=%s platform=%d lang=%d extra=%.60s",detected.gameId.c_str(),(int)detected.platform,(int)detected.language,detected.extra.c_str());''')
+s=rep(s,'  mEngine->createInstance(g_system, &engine);',r'''  Common::Error created=mEngine->createInstance(g_system, &engine);
+  prisma_diag_line(2,"SCUMM CREATE rc=%d instance=%d detail=%.96s",(int)created.getCode(),!!engine,created.getDesc().c_str());
+  if(created.getCode()!=Common::kNoError)return 20+(int)created.getCode();''')
+s=rep(s,'  Common::Error result = engine->run();',r'''  Common::Error result = engine->run();
+  prisma_diag_line(2,"SCUMM RUN END rc=%d detail=%.96s",(int)result.getCode(),result.getDesc().c_str());''')
+s=rep(s,'    if(!found){printf("SC024 SD GAME NO LONGER AVAILABLE\n");return 7;}',
+      '    if(!found){prisma_diag_line(2,"SCUMM REDETECT FAILED id=%s path=%.120s",prisma_selected_id(),dir);return 7;}')
 p.write_text(s)
 p=src/"native/components/common/fs.h";s=p.read_text()
 s=rep(s,'\tFSNode(AbstractFSNode *realNode);\n\npublic:',r'''	FSNode(AbstractFSNode *realNode);
@@ -227,9 +252,10 @@ p.write_text(s)
 # Guard against any detector variant that requests more than our current buffer.
 p=src/"native/components/backends/platform/esp32/osystem_gfx.cpp";s=p.read_text()
 s=rep(s,'void OSystem_Esp32::initSize(uint width, uint height, const Graphics::PixelFormat *format) {',
-'''void OSystem_Esp32::initSize(uint width, uint height, const Graphics::PixelFormat *format) {
+'''extern "C" void prisma_diag_line(int,const char*,...);
+void OSystem_Esp32::initSize(uint width, uint height, const Graphics::PixelFormat *format) {
     if(!width||!height||width>320||height>240||(format&&format->bytesPerPixel!=1)){
-        printf("SC024 UNSUPPORTED RESOLUTION %u x %u\\n",width,height);abort();
+        prisma_diag_line(2,"SCUMM UNSUPPORTED RESOLUTION %u x %u bpp=%u",width,height,format?format->bytesPerPixel:1);abort();
     }''')
 p.write_text(s)
 print("SC024: SD SPI 42/47/41/48, FAT folder catalog, fixed flash entry, separate internal save targets, low-res guard; no formatting")
