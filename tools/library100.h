@@ -16,7 +16,7 @@ static void prismaLibraryScan(const char* root,const char* system,PrismaLibraryS
         char path[384];int n=snprintf(path,sizeof(path),"%s/%s",root,e->d_name);
         struct stat st;
         if(n<0||n>=int(sizeof(path))||stat(path,&st)!=0||!S_ISDIR(st.st_mode))continue;
-        if(!strcmp(system,"DOS")&&(!strcasecmp(e->d_name,"XT")||!strcasecmp(e->d_name,"386")||!strcasecmp(e->d_name,"486"))){prismaLibraryScan(path,system,stats,depth+1);continue;}
+        if(!strcmp(system,"DOS")&&(!strcasecmp(e->d_name,"XT")||!strcasecmp(e->d_name,"386")||!strcasecmp(e->d_name,"486")||!strcasecmp(e->d_name,"386DX")||!strcasecmp(e->d_name,"486DX4"))){prismaLibraryScan(path,system,stats,depth+1);continue;}
         stats.found++;
         char meta[416];n=snprintf(meta,sizeof(meta),"%s/PRISMA.TXT",path);
         if(n<0||n>=int(sizeof(meta))){stats.errors++;continue;}
@@ -31,7 +31,7 @@ static void prismaLibraryScan(const char* root,const char* system,PrismaLibraryS
         bool ok=write(fd,body,n)==n;
         if(fsync(fd)!=0)ok=false;
         if(close(fd)!=0)ok=false;
-        if(ok)stats.created++;else stats.errors++;
+        if(ok)stats.created++;else {unlink(meta);stats.errors++;}
     }
     closedir(d);
 }
