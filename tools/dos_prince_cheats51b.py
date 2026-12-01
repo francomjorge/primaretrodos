@@ -51,7 +51,7 @@ s=s[:a]+r'''static void princeCheatTick(){
    princeCheatUntil=0;princeCheatKeyDown=princeCheatModDown=false;vm->input.tick();return;
  }
  if(princeCheatPhase==0){
-   if(princeHeld||vm->input.freeSlots()!=32||vm->input.prismaReadCount!=vm->input.prismaSentCount)return;
+   if(princeHeld||vm->input.freeSlots()!=256||vm->input.prismaReadCount!=vm->input.prismaSentCount)return;
    if(princeCheatMod){
      princeCheatModDown=true;princeCheatEvent(princeCheatMod,true);princeCheatPhase=1;
    }else{
