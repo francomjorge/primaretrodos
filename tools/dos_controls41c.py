@@ -125,8 +125,8 @@ rep('   // Carmen only: keep the verified short tap path.',
    }
    // Carmen only: keep the verified short tap path.''')
 # Add low-volume delivery counters to the existing 3s diagnostics.
-rep('     diag_logf(true,"DOS OVERLAY keys=%u mode=%u\\n",overlayKeys,__atomic_load_n(&panelMode,__ATOMIC_RELAXED));',
-    '''     diag_logf(true,"DOS OVERLAY keys=%u mode=%u\\n",overlayKeys,__atomic_load_n(&panelMode,__ATOMIC_RELAXED));
+rep('    diag_logf(true,"DOS OVERLAY keys=%u mode=%u\\n",overlayKeys,__atomic_load_n(&panelMode,__ATOMIC_RELAXED));',
+    '''    diag_logf(true,"DOS OVERLAY keys=%u mode=%u\\n",overlayKeys,__atomic_load_n(&panelMode,__ATOMIC_RELAXED));
      diag_logf(true,"DOS UI makes=%u breaks=%u rejected=%u held=%u mods=%u physical=%u\\n",uiMakes,uiBreaks,uiRejected,held,mods,uiPhysicalMods);
      uiMakes=uiBreaks=uiRejected=0;''')
 # Actual source geometry checks. Preserve the entire render class, including 41B.
