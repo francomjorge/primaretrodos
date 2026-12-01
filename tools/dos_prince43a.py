@@ -18,8 +18,8 @@ rep(" if(c=='\\r')return 0x1c;"," if(c=='\\r')return 0x1c;\n if(c==' ')return 57
 rep('p==1||p==4||p==10?280:', 'p==1||p==4||p==10||p==11?280:')
 rep('mode>10||!vm||(mode>=7&&mode<=9&&activeGame!=1)||(mode==10&&activeGame!=0)', 'mode>11||!vm||(mode>=7&&mode<=9&&activeGame!=1)||(mode==10&&activeGame!=0)||(mode==11&&activeGame!=2)')
 rep('static void drawPanel(bool full){',r'''static const PanelKey princePad[]={
- PK("^",72,75,0,75,60),PK("<",75,0,60,75,60),PK("v",80,75,60,75,60),PK(">",77,150,60,75,60),
- PK("SHIFT",42,235,0,115,120),PK("TRUCOS",232,350,0,130,60),PK("ESC",1,350,60,65,60),PK("ENTER",28,415,60,65,60)
+ {{"^",72},75,0,75,60},{{"<",75},0,60,75,60},{{"v",80},75,60,75,60},{{">",77},150,60,75,60},
+ {{"SHIFT",42},235,0,115,120},{{"TRUCOS",232},350,0,130,60},{{"ESC",1},350,60,65,60},{{"ENTER",28},415,60,65,60}
 };
 struct PrinceCheat{const char *label;uint8_t scan,modifier;};
 static const PrinceCheat princeCheats[]={
