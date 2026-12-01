@@ -1148,7 +1148,6 @@ jobs:
           python tools/dos_prince43a.py retro/firmware/s3-4848-retro
           python tools/catalog_sd50a.py retro/firmware/s3-4848-retro
           python tools/catalog_outline50b.py retro/firmware/s3-4848-retro
-          python tools/dos_prince_delta51a.py retro/firmware/s3-4848-retro
           python tools/dos_prince_cheats51b.py retro/firmware/s3-4848-retro
       - name: Verify SD package structure with synthetic test fixtures (not shipped)
         working-directory: ${{ github.workspace }}
