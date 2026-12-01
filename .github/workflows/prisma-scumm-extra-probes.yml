@@ -43,7 +43,11 @@ jobs:
       - run: bash tools/prepare_nes.sh
       - name: Install platform and fix esptool executable resolution
         run: |
-          pio pkg install -e esp32-4848s040-combined
+          for attempt in 1 2 3; do
+            if pio pkg install -e esp32-4848s040-combined; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 10
+          done
           /tmp/prisma-esp-venv/bin/python -I -m esptool version
           python - <<'PY'
           from pathlib import Path
