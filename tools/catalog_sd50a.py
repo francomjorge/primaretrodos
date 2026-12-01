@@ -139,7 +139,10 @@ part=part[:start]+r''' String n=displayName(paths[page]),id=PrismaCatalog::nesId
  d.fillRoundRect(56,70,368,344,8,0x2124);d.drawRoundRect(56,70,368,344,8,0x5e9e);
  PrismaCatalog::card(d,"NES",id.c_str(),n,"","NES");
 '''+part[end:]
-s=s[:a]+part+s[b:];p.write_text('#include "prisma_catalog.h"\n'+s)
+s=s[:a]+part+s[b:];# Keep ArduinoJson's imported detail namespace out of conflict with the existing bool.
+import re
+s=re.sub(r'\bdetail\b','nesDetail',s)
+p.write_text('#include "prisma_catalog.h"\n'+s)
 p=src/"scumm_clean.cpp";s=p.read_text()
 a=s.index("        const GameMeta& m=*findGameMeta(sdGames[catalogIndex-1].id);");b=s.index('    }\n    if(!sdMounted)',a)
 s=s[:a]+r'''        const GameMeta& m=*findGameMeta(sdGames[catalogIndex-1].id);
