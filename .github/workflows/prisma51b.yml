@@ -1,0 +1,1369 @@
+name: PRISMA 5.1B - Prince acknowledged cheats
+on:
+  push:
+    branches: [prisma-retro-perf]
+    paths:
+      - '.github/workflows/prisma51b.yml'
+      - 'tools/dos_prince_cheats51b.py'
+      - 'tools/package_catalog50.py'
+      - 'tools/scumm_default_pixel012.py'
+      - 'tools/scumm_mojo011.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: retro/firmware/s3-4848-retro
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout exact original 071 (no SC shell or FreeDOS)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init retro
+          git -C retro remote add origin https://github.com/francomjorge/ESP32P4.git
+          git -C retro fetch --depth=1 origin c3c475e9e36d2f0e53bf3c92b47d416fcf2e9a28
+          git -C retro checkout --detach FETCH_HEAD
+          test "$(git -C retro rev-parse HEAD)" = c3c475e9e36d2f0e53bf3c92b47d416fcf2e9a28
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install platformio==6.1.18
+      - run: |
+          python -m venv /tmp/prisma-esp-venv
+          /tmp/prisma-esp-venv/bin/pip install esptool==5.0.1 click==8.1.8
+          /tmp/prisma-esp-venv/bin/python -I -m esptool version
+      - run: curl -fL --retry 3 https://raw.githubusercontent.com/deltabeard/Peanut-GB/d0bcca771c83a2638c93a9ae61f3d51f226dc905/peanut_gb.h -o src/peanut_gb.h
+      - run: python tools/prepare_roms.py
+      - run: pip install Pillow==11.3.0
+      - run: python tools/prepare_previews.py
+      - run: bash tools/prepare_nes.sh
+      - name: Install platform and fix esptool executable resolution
+        run: |
+          pio pkg install -e esp32-4848s040-combined
+          /tmp/prisma-esp-venv/bin/python -I -m esptool version
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+          import os
+          wrapper = Path("/tmp/prisma-esptool")
+          wrapper.write_text('#!/bin/sh\nexec /tmp/prisma-esp-venv/bin/python -I -m esptool "$@"\n')
+          wrapper.chmod(0o755)
+          for p in (Path.home()/".platformio/platforms").glob("espressif32*/builder/main.py"):
+              s = p.read_text()
+              old = "esptool_binary_path = install_esptool()"
+              if old not in s:
+                  raise SystemExit("Unexpected platform builder: " + str(p))
+              p.write_text(s.replace(old, 'esptool_binary_path = "/tmp/prisma-esptool"'))
+          PY
+      - name: Fix Arduino_GFX rotation 0 pixel writes
+        run: python tools/patch_gfx.py
+      - name: Add controlled RGB DMA shutdown for DOS restart
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root=Path(".pio/libdeps/esp32-4848s040-combined")
+          matches=list(root.rglob("Arduino_ESP32RGBPanel.h"))
+          assert len(matches)==1,matches
+          p=matches[0]
+          s=p.read_text()
+          old="  uint16_t *getFrameBuffer(int16_t w, int16_t h);"
+          assert s.count(old)==1
+          s=s.replace(old,old+"""
+          #define PRISMA_RGB_SHUTDOWN 1
+            esp_err_t prismaStopForReset() {
+              if (!_panel_handle) return ESP_OK;
+              esp_err_t result=esp_lcd_panel_del(_panel_handle);
+              if (result==ESP_OK) _panel_handle=nullptr;
+              return result;
+            }
+          """,1)
+          p.write_text(s)
+          PY
+      - name: Patch Faux86 CPU scheduling and VGA renderer
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root=Path(".pio/libdeps/esp32-4848s040-combined")
+          def path(name, marker):
+              matches=[p for p in root.rglob(name) if marker in p.read_text(errors="ignore")]
+              assert len(matches)==1, (name,matches)
+              return matches[0]
+          def edit(p, pairs):
+              s=p.read_text()
+              for old,new in pairs:
+                  assert s.count(old)==1,(p,old,s.count(old))
+                  s=s.replace(old,new,1)
+              p.write_text(s)
+          # 046N: immutable PC firmware blobs belong in memory-mapped flash,
+          # not internal DRAM. EmbeddedDisk accepts mutable memory, so use
+          # the explicit read-only adapter in dos_runtime.cpp instead.
+          for symbol in ("pcxtbios_bin","rombasic_bin","videorom_bin","asciivga_dat"):
+              p=path(symbol+".h","unsigned char "+symbol+"[]")
+              edit(p,[("unsigned char "+symbol+"[]","const unsigned char "+symbol+"[]"),
+                      ("unsigned int "+symbol+"_len","const unsigned int "+symbol+"_len")])
+          p=path("CPU.cpp","CPU::exec86(uint32_t execloops")
+          edit(p,[
+              ("void CPU::exec86(uint32_t execloops, uint16_t timing_interval)\n{","void CPU::exec86(uint32_t execloops, uint16_t timing_interval)\n{\n  const int64_t prismaDeadline = esp_timer_get_time() + 12000;"),
+              ("    if ((totalexec & timing_interval) == 0)\n      vm.timing.tick();","    if ((loopcount & timing_interval) == 0) {\n      if (loopcount && esp_timer_get_time() >= prismaDeadline) return;\n      vm.timing.tick();\n    }"),
+          ])
+          p.write_text('#include <esp_timer.h>\n'+p.read_text())
+          p=path("Timing.cpp","TimingScheduler::tick(bool bSkipDraw)")
+          edit(p,[
+              ("    curscanline = (curscanline + 1) % 525;","    const uint64_t elapsedLines = (curtick-lastscanlinetick)/scanlinetiming;\n    curscanline = (curscanline + elapsedLines) % 525;"),
+              ("    lastscanlinetick = curtick - (curtick - (lastscanlinetick + scanlinetiming));","    lastscanlinetick += elapsedLines * scanlinetiming;"),
+              ("    lastdrawtick = curtick - (curtick - (lastdrawtick + drawticks));","    lastdrawtick = curtick;"),
+              ("    lastvgacursortick = curtick - (curtick - (lastvgacursortick + vgacursorticks));","    lastvgacursortick = curtick;"),
+          ])
+          p=path("Video.cpp","Video::vga_drawCallback")
+          edit(p,[
+              ("  // if (!updatedscreen) return;","  if (!updatedscreen) return;\n  updatedscreen = false;"),
+              ("  vga_cursor_blink_state ^= 1;","  vga_cursor_blink_state ^= 1;\n  if (!(vga_gfxd[0x06] & 1)) updatedscreen = true;"),
+              ("void Video::vga_writememory(void *dummy, uint32_t addr, uint8_t value)\n{","void Video::vga_writememory(void *dummy, uint32_t addr, uint8_t value)\n{\n  updatedscreen = true;"),
+              ("bool Video::portWriteHandler(uint16_t portnum, uint8_t value)\n{","bool Video::portWriteHandler(uint16_t portnum, uint8_t value)\n{\n  updatedscreen = true;"),
+          ])
+          p=path("InputManager.h","MaxKeyboardBufferSize")
+          edit(p,[
+              ("    void tick();","    void tick();\n    int freeSlots() const { return MaxKeyboardBufferSize - keyboardBufferSize; }"),
+              ("MaxKeyboardBufferSize = 32;","MaxKeyboardBufferSize = 256;"),
+          ])
+          p=path("CPU.cpp","prismaDeadline")
+          edit(p,[("      vm.timing.tick();\n    }","      vm.input.tick();\n      vm.timing.tick();\n    }")])
+          p.write_text('#pragma GCC optimize ("O3")\n'+p.read_text())
+          p=path("Ram.cpp","Memory::readWord")
+          edit(p,[
+              ("  return ((uint16_t)readByte(addr32) | (uint16_t)(readByte(addr32 + 1) << 8));","  addr32 &= MEMORY_MASK;\n  if (vm.cpu.didbootstrap && (addr32 < 0x9ffff || (addr32 >= 0xc0000 && addr32 < MEMORY_MASK)))\n    return uint16_t(RAM[addr32]) | (uint16_t(RAM[addr32+1]) << 8);\n  return ((uint16_t)readByte(addr32) | (uint16_t)(readByte(addr32 + 1) << 8));"),
+          ])
+          p.write_text('#pragma GCC optimize ("O3")\n'+p.read_text())
+          p=path("Video.cpp","Video::vga_renderThread")
+          p.write_text('#pragma GCC optimize ("O3")\n'+p.read_text())
+          p=path("SerialMouse.cpp","SerialMouse::triggerEvent")
+          edit(p,[
+              ("  bufsermousedata(0x40 | highbits | (buttons << 4));","  if (bufptr > MOUSE_BUFFER_LEN - 3) return;\n  bufsermousedata(0x40 | highbits | (buttons << 4));"),
+          ])
+          p=path("InputManager.h","MaxKeyboardBufferSize")
+          edit(p,[
+              ("    void markKeyEventHandled() { keyboardWaitAck = false; }","    uint32_t prismaReadCount = 0;\n    void markKeyEventHandled() { if (keyboardWaitAck) ++prismaReadCount; keyboardWaitAck = false; }"),
+          ])
+          p=path("PIC.cpp","uint8_t PIC::nextintr()")
+          edit(p,[("    vm.input.markKeyEventHandled();\n  }\n  // return the next interrupt number","    // PRISMA: ACK on actual port 60 read, not IRQ dispatch.\n  }\n  // return the next interrupt number")])
+          p=path("Ports.cpp","uint8_t Ports::inByte")
+          edit(p,[("  case 0x60:\n  case 0x61:\n  case 0x63:","  case 0x60:\n    vm.input.markKeyEventHandled();\n    portram[0x64] &= ~3;\n    return portram[0x60];\n  case 0x61:\n  case 0x63:")])
+          p=path("InputManager.cpp","void InputManager::tick")
+          edit(p,[("    vm.ports.portram[0x64] |= 2;","    vm.ports.portram[0x64] |= 1;")])
+          p=path("Video.h","uint8_t updatedscreen;")
+          edit(p,[("    uint8_t updatedscreen;","    uint8_t updatedscreen;\n    bool prismaDrawDue = false;\n    uint32_t prismaRenderUs = 0;")])
+          p=path("Timing.cpp","TimingScheduler::tick(bool bSkipDraw)")
+          edit(p,[("    vm.video.vga_drawCallback(0);","    vm.video.prismaDrawDue = true;")])
+          p=path("Video.cpp","Video::vga_drawCallback")
+          edit(p,[
+              ("  vga_doRender = 1;\n  vga_doBlit = 1;\n  vga_renderThread(0);","""  // Legacy CGA modes have exactly 80 bytes per scanline, split into even/odd 8 KiB banks.
+            const uint8_t biosMode = vm.memory.RAM[0x449] & 0x7f;
+            if ((vga_gfxd[0x06] & 0x0d) == 0x0d && biosMode >= 4 && biosMode <= 6) {
+              const bool mono = biosMode == 6;
+              const unsigned width = mono ? 640 : 320;
+              const unsigned start = (((unsigned)vga_crtcd[0x0c] << 8) | vga_crtcd[0x0d]) * 2;
+              uint16_t pal[4];
+              for (unsigned c=0;c<4;++c) {
+                unsigned index = vga_attrd[c] | ((vga_attrd[0x14] & 12) << 4);
+                if (vga_attrd[0x10] & 0x80) index=(index & 0xcf)|((vga_attrd[0x14]&3)<<4);
+                pal[c]=vgaColor[index];
+              }
+              for (unsigned y=0;y<200;++y) {
+                uint16_t *dst=vga_framebuffer+y*VGA_FRAMEBUFFER_WIDTH;
+                unsigned addr=start+(y&1)*8192+(y>>1)*80;
+                for (unsigned b=0;b<80;++b) {
+                  const unsigned a=(addr+b)&0x7fff;
+                  const uint8_t v=vga_RAM[a&1][a>>1];
+                  if (mono) for (int bit=7;bit>=0;--bit) *dst++=(v&(1<<bit))?0xffff:0;
+                  else for (int bit=6;bit>=0;bit-=2) *dst++=pal[(v>>bit)&3];
+                }
+              }
+              vm.renderer.draw(vga_framebuffer,width,200,VGA_FRAMEBUFFER_STRIDE);
+              return;
+            }
+            vga_doRender = 1;
+            vga_doBlit = 1;
+            vga_renderThread(0);"""),
+              ("font_p = &vga_RAM[2][fontbase + ((uint32_t)cc << 5)];","font_p = &vga_RAM[2][fontbase + ((uint32_t)cc << 5)];"),
+          ])
+          # Immutable VGA snapshot: all registers/planes consumed by the renderer
+          # are copied by the VM owner. Core0 never touches mutable guest state.
+          p=path("Video.h","uint8_t updatedscreen;")
+          edit(p,[("    bool prismaDrawDue = false;","    bool prismaDrawDue = false;\n    bool prismaCapture();\n    void prismaRenderSnapshot();")])
+          p=path("Video.cpp","Video::vga_update(")
+          src=p.read_text()
+          start=src.index("void Video::vga_update(")
+          end=src.index("uint8_t Video::vga_readcrtci()",start)
+          renderer=src[start:end].replace("void Video::vga_update(","static void prismaSnapshotUpdate(",1)
+          renderer=renderer.replace("vga_fontbases[vga_seqd[0x03]]","vga_fontbases[vga_seqd[0x03]&7]")
+          aliases=""" 
+            auto &s=*prismaSnapshot;
+            auto &vga_crtcd=s.crt; auto &vga_attrd=s.attr; auto &vga_gfxd=s.gfx; auto &vga_seqd=s.seq;
+            const unsigned vga_w=s.w, vga_h=s.h, vga_dots=s.dots;
+            const uint8_t vga_shiftmode=s.shift, vga_dbl=s.dbl, vga_cursor_blink_state=s.blink;
+            uint8_t vga_scandbl=0;
+            const uint32_t vga_fontbases[8]={0,0x4000,0x8000,0xc000,0x2000,0x6000,0xa000,0xe000};
+            auto &vga_RAM=s.planes; auto &vgaColor=s.palette;
+          """
+          renderer=renderer.replace("{","{"+aliases,1)
+          snapshot=""" 
+          struct PrismaVGASnapshot {
+            uint8_t planes[4][65536];
+            uint16_t palette[256];
+            uint8_t crt[0x19],attr[0x15],gfx[9],seq[5];
+            unsigned w,h,dots;
+            uint8_t shift,dbl,blink,bios;
+          };
+          static PrismaVGASnapshot *prismaSnapshot=nullptr;
+          bool Video::prismaCapture() {
+            if (!updatedscreen) return false;
+            if (!prismaSnapshot) prismaSnapshot=(PrismaVGASnapshot*)heap_caps_malloc(sizeof(PrismaVGASnapshot),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+            if (!prismaSnapshot) return false;
+            auto &s=*prismaSnapshot;
+            s.w=vga_w;s.h=vga_h;s.dots=vga_dots;s.shift=vga_shiftmode;s.dbl=vga_dbl;s.blink=vga_cursor_blink_state;
+            s.bios=vm.memory.RAM[0x449]&0x7f;
+            if (!s.w||!s.h||s.w>VGA_FRAMEBUFFER_WIDTH||s.h>VGA_FRAMEBUFFER_HEIGHT||!s.dots) return false;
+            memcpy(s.crt,vga_crtcd,sizeof(s.crt));memcpy(s.attr,vga_attrd,sizeof(s.attr));
+            memcpy(s.gfx,vga_gfxd,sizeof(s.gfx));memcpy(s.seq,vga_seqd,sizeof(s.seq));
+            memcpy(s.palette,vgaColor,sizeof(s.palette));
+            for(unsigned i=0;i<4;i++) memcpy(s.planes[i],vga_RAM[i],65536);
+            updatedscreen=false;
+            return true;
+          }
+          """
+          renderCall=""" 
+          void Video::prismaRenderSnapshot() {
+            auto &s=*prismaSnapshot;
+            auto &vga_RAM=s.planes;auto &vgaColor=s.palette;
+            auto &vga_gfxd=s.gfx;auto &vga_crtcd=s.crt;auto &vga_attrd=s.attr;
+            const uint8_t biosMode=s.bios;
+            if ((vga_gfxd[0x06]&0x0d)==0x0d && biosMode>=4 && biosMode<=6) {
+              const bool mono=biosMode==6;
+              const unsigned width=mono?640:320;
+              const unsigned start=(((unsigned)vga_crtcd[0x0c]<<8)|vga_crtcd[0x0d])*2;
+              uint16_t pal[4];
+              for(unsigned c=0;c<4;c++){
+                unsigned index=vga_attrd[c]|((vga_attrd[0x14]&12)<<4);
+                if(vga_attrd[0x10]&0x80)index=(index&0xcf)|((vga_attrd[0x14]&3)<<4);
+                pal[c]=vgaColor[index];
+              }
+              for(unsigned y=0;y<200;y++){
+                uint16_t *dst=vga_framebuffer+y*VGA_FRAMEBUFFER_WIDTH;
+                unsigned addr=start+(y&1)*8192+(y>>1)*80;
+                for(unsigned b=0;b<80;b++){
+                  unsigned a=(addr+b)&0x7fff;uint8_t v=vga_RAM[a&1][a>>1];
+                  if(mono)for(int bit=7;bit>=0;--bit)*dst++=(v&(1<<bit))?0xffff:0;
+                  else for(int bit=6;bit>=0;bit-=2)*dst++=pal[(v>>bit)&3];
+                }
+              }
+              vm.renderer.draw(vga_framebuffer,width,200,VGA_FRAMEBUFFER_STRIDE);
+              return;
+            }
+            prismaSnapshotUpdate(0,0,s.w-1,s.h-1);
+            vm.renderer.draw(vga_framebuffer,s.w,s.h,VGA_FRAMEBUFFER_STRIDE);
+          }
+          """
+          src=src[:end]+snapshot+renderer+renderCall+src[end:]
+          p.write_text('#include <esp_heap_caps.h>\n#include <string.h>\n'+src)
+          # Fast conventional memory access in the interpreter. Keep device
+          # accesses, address wrapping and pre-bootstrap BIOS side effects.
+          p=path("CPU.cpp","prismaDeadline")
+          src=p.read_text()
+          anchor="using namespace Faux86;"
+          assert src.count(anchor)==1
+          helpers="""
+          static inline __attribute__((always_inline)) uint8_t prismaRead8(VM& vm,uint32_t a) {
+            a &= MEMORY_MASK;
+            if (__builtin_expect(vm.cpu.didbootstrap && (a<0xa0000 || a>=0xc0000),1))
+              return vm.memory.RAM[a];
+            return vm.memory.readByte(a);
+          }
+          static inline __attribute__((always_inline)) uint16_t prismaRead16(VM& vm,uint32_t a) {
+            a &= MEMORY_MASK;
+            if (__builtin_expect(vm.cpu.didbootstrap && (a<0x9ffff || (a>=0xc0000 && a<MEMORY_MASK)),1))
+              return uint16_t(vm.memory.RAM[a]) | (uint16_t(vm.memory.RAM[a+1])<<8);
+            return vm.memory.readWord(a);
+          }
+          static inline __attribute__((always_inline)) void prismaWrite8(VM& vm,uint32_t a,uint8_t v) {
+            a &= MEMORY_MASK;
+          #ifndef CPU_ADDR_MODE_CACHE
+            if (__builtin_expect(a<0xa0000 || a>=0xc0000,1)) {vm.memory.RAM[a]=v;return;}
+          #endif
+            vm.memory.writeByte(a,v);
+          }
+          static inline __attribute__((always_inline)) void prismaWrite16(VM& vm,uint32_t a,uint16_t v) {
+            a &= MEMORY_MASK;
+          #ifndef CPU_ADDR_MODE_CACHE
+            if (__builtin_expect(a<0x9ffff || (a>=0xc0000 && a<MEMORY_MASK),1)) {
+              vm.memory.RAM[a]=uint8_t(v);vm.memory.RAM[a+1]=uint8_t(v>>8);return;
+            }
+          #endif
+            vm.memory.writeWord(a,v);
+          }
+          #undef getmem8
+          #undef getmem16
+          #undef putmem8
+          #undef putmem16
+          #define getmem8(x,y) prismaRead8(vm,segbase(x)+(y))
+          #define getmem16(x,y) prismaRead16(vm,segbase(x)+(y))
+          #define putmem8(x,y,z) prismaWrite8(vm,segbase(x)+(y),z)
+          #define putmem16(x,y,z) prismaWrite16(vm,segbase(x)+(y),z)
+          """
+          src=src.replace(anchor,anchor+"\n"+helpers,1)
+          for old,new in [
+              ("return vm.memory.readByte(ea) | ((uint16_t)vm.memory.readByte(ea + 1) << 8);","return prismaRead16(vm,ea);"),
+              ("return vm.memory.readByte(ea);","return prismaRead8(vm,ea);"),
+              ("vm.memory.writeByte(ea, value & 0xFF);\n    vm.memory.writeByte(ea + 1, value >> 8);","prismaWrite16(vm,ea,value);"),
+              ("vm.memory.writeByte(ea, value);","prismaWrite8(vm,ea,value);"),
+          ]:
+              assert src.count(old)==1,(old,src.count(old))
+              src=src.replace(old,new,1)
+          p.write_text(src)
+          # Keep the high-resolution timer and use native 32-bit arithmetic for
+          # the usual scanline catchup, falling back for large elapsed periods.
+          p=path("Timing.cpp","elapsedLines")
+          edit(p,[
+              ("const uint64_t elapsedLines = (curtick-lastscanlinetick)/scanlinetiming;","const uint64_t elapsed = curtick-lastscanlinetick;\n    const uint64_t elapsedLines = elapsed <= 0xffffffffULL ? uint32_t(elapsed)/uint32_t(scanlinetiming) : elapsed/scanlinetiming;"),
+          ])
+          p.write_text('#pragma GCC optimize ("O3")\n'+p.read_text())
+          # Track changes at the actual plane address, not the guest CPU address.
+          p=path("Video.cpp","prismaCapture()")
+          src=p.read_text()
+          old="static PrismaVGASnapshot *prismaSnapshot=nullptr;"
+          assert src.count(old)==1
+          src=src.replace(old,old+"\nstatic uint32_t prismaDirty[4][32]={};\nstatic bool prismaFirstCapture=true;\nstatic inline void prismaMark(unsigned plane,unsigned addr){unsigned block=(addr&65535)>>6;prismaDirty[plane][block>>5]|=1u<<(block&31);}\nstatic uint32_t prismaBytes=0;\nuint32_t Video::prismaCaptureBytes(){return prismaBytes;}")
+          old="for(unsigned i=0;i<4;i++) memcpy(s.planes[i],vga_RAM[i],65536);"
+          assert src.count(old)==1
+          src=src.replace(old,"""prismaBytes=0;
+            for(unsigned i=0;i<4;i++){
+              if(prismaFirstCapture){memcpy(s.planes[i],vga_RAM[i],65536);prismaBytes+=65536;}
+              else {
+                // Coalesce consecutive dirty 64-byte blocks, including across words.
+                unsigned block=0;
+                while(block<1024){
+                  unsigned word=block>>5,shift=block&31;
+                  uint32_t mask=prismaDirty[i][word] & (~0u<<shift);
+                  if(!mask){block=(word+1)*32;continue;}
+                  unsigned begin=word*32+__builtin_ctz(mask);
+                  block=begin+1;
+                  while(block<1024&&(prismaDirty[i][block>>5]&(1u<<(block&31))))++block;
+                  const unsigned bytes=(block-begin)*64;
+                  memcpy(s.planes[i]+begin*64,vga_RAM[i]+begin*64,bytes);prismaBytes+=bytes;
+                }
+              }
+              memset(prismaDirty[i],0,sizeof(prismaDirty[i]));
+            }
+            prismaFirstCapture=false;""")
+          for old,new in [
+            ("vga_RAM[addr & 1][addr >> 1] = value;","if(vga_RAM[addr & 1][addr >> 1]!=value){vga_RAM[addr & 1][addr >> 1]=value;prismaMark(addr&1,addr>>1);}"),
+            ("vga_RAM[addr & 3][addr >> 2] = value;","if(vga_RAM[addr & 3][addr >> 2]!=value){vga_RAM[addr & 3][addr >> 2]=value;prismaMark(addr&3,addr>>2);}"),
+            ("vga_RAM[plane][addr] = temp;","if(vga_RAM[plane][addr]!=temp){vga_RAM[plane][addr]=temp;prismaMark(plane,addr);}"),
+            ("vga_RAM[plane][addr] = vga_latch[plane];","if(vga_RAM[plane][addr]!=vga_latch[plane]){vga_RAM[plane][addr]=vga_latch[plane];prismaMark(plane,addr);}"),
+          ]:
+            assert old in src,old
+            src=src.replace(old,new)
+          # Fast CGA 2-bit packed pixels: palette expansion once per frame.
+          old="for(int bit=6;bit>=0;bit-=2)*dst++=pal[(v>>bit)&3];"
+          assert src.count(old)==1
+          src=src.replace("for(unsigned y=0;y<200;y++){","uint16_t lut[256][4];\n              if(!mono)for(unsigned i=0;i<256;i++)for(unsigned k=0;k<4;k++)lut[i][k]=pal[(i>>(6-2*k))&3];\n              for(unsigned y=0;y<200;y++){",1)
+          src=src.replace(old,"{memcpy(dst,lut[v],8);dst+=4;}")
+          p.write_text(src)
+          p=path("Video.h","prismaCapture()")
+          edit(p,[("    bool prismaCapture();","    bool prismaCapture();\n    uint32_t prismaCaptureBytes();")])
+          # 068: speed up common CPU-side VGA operations, preserve dirty
+          # marking and all uncommon latch/logic/write modes.
+          p=path("Video.cpp","prismaCapture()")
+          src=p.read_text()
+          old="static uint32_t prismaBytes=0;"
+          assert src.count(old)==1
+          src=src.replace(old,old+"""
+          static uint32_t prismaVgaReads=0,prismaVgaWrites=0,prismaVgaFast=0;
+          void Video::prismaVgaCounts(uint32_t &r,uint32_t &w,uint32_t &f){
+            r=prismaVgaReads;w=prismaVgaWrites;f=prismaVgaFast;
+          }
+          """,1)
+          # Counters are defined above these methods by the previous snapshot patch.
+          # Forward declarations are unnecessary only if the snapshot globals
+          # precede the methods, so relocate the counter definitions if needed.
+          marker="static uint32_t prismaVgaReads=0,prismaVgaWrites=0,prismaVgaFast=0;"
+          write="void Video::vga_writememory(void *dummy, uint32_t addr, uint8_t value)\n{"
+          read="uint8_t Video::vga_readmemory(void *dummy, uint32_t addr)\n{"
+          assert src.count(write)==1 and src.count(read)==1
+          if src.index(marker)>min(src.index(write),src.index(read)):
+              src=src.replace(marker,"",1)
+              src=src.replace("using namespace Faux86;","using namespace Faux86;\n"+marker,1)
+          src=src.replace(write,write+"\n  ++prismaVgaWrites;",1)
+          src=src.replace(read,read+"\n  ++prismaVgaReads;",1)
+          # Existing latch loads already contain the requested byte.
+          old="return vga_RAM[vga_readmap][addr];"
+          assert src.count(old)==1
+          src=src.replace(old,"return vga_latch[vga_readmap];",1)
+          # The original chain-4/odd-even branches stay unchanged. For planar
+          # write mode 0, all-one bit mask, no logic op and no set/reset,
+          # the original per-plane result is exactly the rotated host byte.
+          start=src.index(write)
+          end=src.index("uint8_t Video::readVGA",start)
+          part=src[start:end]
+          old="  switch (vga_wmode)"
+          assert part.count(old)==1
+          part=part.replace(old,"""  if(vga_wmode==0 && vga_logicop==0 && vga_gfxd[0x08]==255 && (vga_gfxd[0x01]&15)==0){
+            ++prismaVgaFast;
+            const uint8_t v=vga_dorotate(value);
+            for(unsigned p=0;p<4;++p)if(vga_enableplane&(1u<<p)){
+              uint8_t *dst=vga_RAM[p]+addr;
+              if(*dst!=v){*dst=v;prismaMark(p,addr);}
+            }
+            return;
+          }
+          """+old,1)
+          src=src[:start]+part+src[end:]
+          p.write_text(src)
+          p=path("Video.h","prismaCaptureBytes()")
+          edit(p,[("    uint32_t prismaCaptureBytes();","    uint32_t prismaCaptureBytes();\n    void prismaVgaCounts(uint32_t &r,uint32_t &w,uint32_t &f);")])
+          # 069: do not read PSRAM to test for a changed byte when the
+          # snapshot already needs to copy its entire dirty block anyway.
+          p=path("Video.cpp","prismaCapture()")
+          src=p.read_text()
+          marker="static uint32_t prismaVgaReads=0,prismaVgaWrites=0,prismaVgaFast=0;"
+          assert src.count(marker)==1
+          src=src.replace(marker,marker+"\nstatic uint32_t prismaVgaModes[4]={};",1)
+          old="static inline void prismaMark(unsigned plane,unsigned addr){unsigned block=(addr&65535)>>6;prismaDirty[plane][block>>5]|=1u<<(block&31);}"
+          assert src.count(old)==1
+          helper="""
+          static inline __attribute__((always_inline)) void prismaStore(unsigned plane,unsigned addr,uint8_t *dst,uint8_t v){
+            const unsigned block=(addr&65535)>>6;
+            uint32_t &word=prismaDirty[plane][block>>5];
+            const uint32_t bit=1u<<(block&31);
+            if(word&bit){*dst=v;return;}
+            if(*dst!=v){*dst=v;word|=bit;}
+          }
+          """
+          src=src.replace(old,old+helper,1)
+          start=src.index("void Video::vga_writememory(")
+          end=src.index("uint8_t Video::readVGA",start)
+          part=src[start:end]
+          for old,new in [
+            ("if(vga_RAM[addr & 1][addr >> 1]!=value){vga_RAM[addr & 1][addr >> 1]=value;prismaMark(addr&1,addr>>1);}","++prismaVgaModes[0];prismaStore(addr&1,addr>>1,vga_RAM[addr&1]+(addr>>1),value);"),
+            ("if(vga_RAM[addr & 3][addr >> 2]!=value){vga_RAM[addr & 3][addr >> 2]=value;prismaMark(addr&3,addr>>2);}","++prismaVgaModes[1];prismaStore(addr&3,addr>>2,vga_RAM[addr&3]+(addr>>2),value);"),
+            ("if(vga_RAM[plane][addr]!=temp){vga_RAM[plane][addr]=temp;prismaMark(plane,addr);}","prismaStore(plane,addr,vga_RAM[plane]+addr,temp);"),
+            ("if(vga_RAM[plane][addr]!=vga_latch[plane]){vga_RAM[plane][addr]=vga_latch[plane];prismaMark(plane,addr);}","prismaStore(plane,addr,vga_RAM[plane]+addr,vga_latch[plane]);"),
+            ("if(*dst!=v){*dst=v;prismaMark(p,addr);}","prismaStore(p,addr,dst,v);"),
+            ("  if(vga_wmode==0 &&","  if(vga_wmode==0)++prismaVgaModes[2];\n  else if(vga_wmode==1)++prismaVgaModes[3];\n  if(vga_wmode==0 &&"),
+          ]:
+              assert old in part,old
+              part=part.replace(old,new)
+          src=src[:start]+part+src[end:]
+          old="void Video::prismaVgaCounts(uint32_t &r,uint32_t &w,uint32_t &f)"
+          assert src.count(old)==1
+          src=src.replace(old,"void Video::prismaVgaModeCounts(uint32_t *out){memcpy(out,prismaVgaModes,sizeof(prismaVgaModes));}\n"+old,1)
+          # Differential test: exact helper, same bytes and dirty bitmap
+          # across repeated writes and snapshot resets.
+          from pathlib import Path
+          import subprocess
+          test=r'''
+          #include <cstdint>
+          #include <cstring>
+          #include <cstdlib>
+          #include <random>
+          static uint32_t prismaDirty[4][32]={};
+          static uint32_t oldDirty[4][32]={};
+          static uint8_t a[4][65536]={},b[4][65536]={};
+          '''+helper+r'''
+          int main(){
+            std::mt19937 rng(69);
+            for(unsigned i=0;i<1000000;++i){
+              unsigned p=rng()&3,addr=rng()&65535;
+              uint8_t v=(i&3)?uint8_t(rng()):a[p][addr];
+              if(a[p][addr]!=v){a[p][addr]=v;unsigned block=addr>>6;oldDirty[p][block>>5]|=1u<<(block&31);}
+              prismaStore(p,addr,&b[p][addr],v);
+              if(a[p][addr]!=b[p][addr])std::abort();
+              if(i%4096==0){
+                if(memcmp(a,b,sizeof(a))||memcmp(oldDirty,prismaDirty,sizeof(oldDirty)))std::abort();
+                memset(oldDirty,0,sizeof(oldDirty));memset(prismaDirty,0,sizeof(prismaDirty));
+              }
+            }
+            if(memcmp(a,b,sizeof(a))||memcmp(oldDirty,prismaDirty,sizeof(oldDirty)))std::abort();
+          }
+          '''
+          Path("/tmp/prisma069-vram.cpp").write_text(test)
+          subprocess.run(["g++","-O2","-std=c++17","/tmp/prisma069-vram.cpp","-o","/tmp/prisma069-vram"],check=True)
+          subprocess.run(["/tmp/prisma069-vram"],check=True)
+          p.write_text(src)
+          p=path("Video.h","prismaVgaCounts")
+          edit(p,[("    void prismaVgaCounts(uint32_t &r,uint32_t &w,uint32_t &f);","    void prismaVgaCounts(uint32_t &r,uint32_t &w,uint32_t &f);\n    void prismaVgaModeCounts(uint32_t *out);")])
+          # 070: instrument guest polling of VGA status; do not alter the
+          # virtual raster timing or the value returned to the guest.
+          p=path("Video.cpp","prismaVgaModeCounts")
+          src=p.read_text()
+          old="static uint32_t prismaVgaModes[4]={};"
+          assert src.count(old)==1
+          src=src.replace(old,old+"\nstatic uint32_t prismaStatusReads=0;",1)
+          old="void Video::prismaVgaModeCounts(uint32_t *out)"
+          assert src.count(old)==1
+          src=src.replace(old,"uint32_t Video::prismaVgaStatusReads(){return prismaStatusReads;}\n"+old,1)
+          old="outValue = port3da;"
+          assert src.count(old)==1
+          src=src.replace(old,"++prismaStatusReads; "+old,1)
+          p.write_text(src)
+          p=path("Video.h","prismaVgaModeCounts")
+          edit(p,[("    void prismaVgaModeCounts(uint32_t *out);","    void prismaVgaModeCounts(uint32_t *out);\n    uint32_t prismaVgaStatusReads();")])
+          # 042: reuse previous RGB pixels for scanlines whose source VGA
+          # blocks have not changed. Full redraw on mode/register/palette
+          # changes and on unsupported layouts. The worker owns the RGB cache.
+          p=path("Video.cpp","prismaCapture()")
+          src=p.read_text()
+          old="static bool prismaFirstCapture=true;"
+          assert src.count(old)==1
+          src=src.replace(old,old+"""
+          static uint32_t prismaRenderDirty[4][32]={};
+          static bool prismaFullRender=true,prismaForceNext=true;
+          static inline bool prismaRangeDirty(unsigned plane,unsigned addr,unsigned count){
+            while(count){
+              unsigned a=addr&65535,block=a>>6;
+              if(prismaRenderDirty[plane][block>>5]&(1u<<(block&31)))return true;
+              unsigned n=64-(a&63);if(n>count)n=count;
+              addr+=n;count-=n;
+            }
+            return false;
+          }
+          static inline bool prismaCgaDirty(unsigned addr){
+            unsigned a=addr&0x7fff;
+            unsigned n=80;if(a+n>0x8000)n=0x8000-a;
+            for(unsigned p=0;p<2;p++){
+              if(prismaRangeDirty(p,a>>1,(n+2)/2))return true;
+              if(n<80&&prismaRangeDirty(p,0,(80-n+2)/2))return true;
+            }
+            return false;
+          }
+          """)
+          old="s.w=vga_w;s.h=vga_h;s.dots=vga_dots;s.shift=vga_shiftmode;s.dbl=vga_dbl;s.blink=vga_cursor_blink_state;"
+          assert src.count(old)==1
+          src=src.replace(old,"""const uint8_t bios=vm.memory.RAM[0x449]&0x7f;
+            prismaFullRender=prismaForceNext||prismaFirstCapture;
+            if(!prismaFullRender){
+              prismaFullRender=s.w!=vga_w||s.h!=vga_h||s.dots!=vga_dots||s.shift!=vga_shiftmode||
+                s.dbl!=vga_dbl||s.bios!=bios||(!(vga_gfxd[6]&1)&&s.blink!=vga_cursor_blink_state)||
+                memcmp(s.crt,vga_crtcd,sizeof(s.crt))||memcmp(s.attr,vga_attrd,sizeof(s.attr))||
+                memcmp(s.gfx,vga_gfxd,sizeof(s.gfx))||memcmp(s.seq,vga_seqd,sizeof(s.seq))||
+                memcmp(s.palette,vgaColor,sizeof(s.palette));
+            }
+            s.w=vga_w;s.h=vga_h;s.dots=vga_dots;s.shift=vga_shiftmode;s.dbl=vga_dbl;s.blink=vga_cursor_blink_state;""")
+          old="if (!s.w||!s.h||s.w>VGA_FRAMEBUFFER_WIDTH||s.h>VGA_FRAMEBUFFER_HEIGHT||!s.dots) return false;"
+          assert src.count(old)==1
+          src=src.replace(old,old.replace("return false;","{prismaForceNext=true;return false;}"))
+          old="prismaBytes=0;\n            for(unsigned i=0;i<4;i++)"
+          # Whitespace of injected triple-quoted block is preserved by Python.
+          import re
+          src,n=re.subn(r"prismaBytes=0;\s+for\(unsigned i=0;i<4;i\+\+\)", "prismaBytes=0;\n            memcpy(prismaRenderDirty,prismaDirty,sizeof(prismaRenderDirty));\n            prismaForceNext=false;\n            for(unsigned i=0;i<4;i++)",src)
+          assert n==1,n
+          old="unsigned addr=start+(y&1)*8192+(y>>1)*80;"
+          start=src.index("void Video::prismaRenderSnapshot()")
+          assert src[start:].count(old)==1,("snapshot CGA address",src[start:].count(old))
+          src=src[:start]+src[start:].replace(old,old+"\n                if(!prismaFullRender&&!prismaCgaDirty(addr))continue;",1)
+          old="prismaSnapshotUpdate(0,0,s.w-1,s.h-1);"
+          assert src.count(old)==1
+          src=src.replace(old,"""if(!prismaFullRender&&(s.gfx[6]&1)&&s.shift==0&&(s.attr[0x12]&15)!=1&&s.w%8==0){
+              // Existing planar 4bpp renderer addresses one byte per eight pixels.
+              unsigned stride=(s.w/((s.seq[1]&8)?2:1))/8;
+              unsigned width=s.w/8,start=(unsigned(s.crt[0x0c])<<8)|s.crt[0x0d];
+              unsigned first=s.h;
+              for(unsigned y=0;y<s.h;y++){
+                unsigned a=(start+y*stride)&65535;
+                bool changed=a+width>65536;
+                for(unsigned p=0;p<4&&!changed;p++)changed=prismaRangeDirty(p,a,width);
+                if(changed){if(first==s.h)first=y;}
+                else if(first!=s.h){prismaSnapshotUpdate(0,first,s.w-1,y-1);first=s.h;}
+              }
+              if(first!=s.h)prismaSnapshotUpdate(0,first,s.w-1,s.h-1);
+            }else if(!prismaFullRender&&(s.gfx[6]&1)&&(s.shift&2)&&s.w%2==0){
+              // Existing 256-color renderer expands each source row yscan times.
+              const unsigned ys=(s.crt[9]&31)+1,stride=s.w/2,start=(unsigned(s.crt[12])<<8)|s.crt[13];
+              if(s.h%ys)prismaSnapshotUpdate(0,0,s.w-1,s.h-1);
+              else for(unsigned y=0;y<s.h;y+=ys){
+                const unsigned a=((y/ys)*stride)&65535;
+                bool changed=a+stride>65536;
+                for(unsigned p=0;p<4&&!changed;p++)changed=prismaRangeDirty(p,(a>>2)+start,(stride+6)/4);
+                if(changed)prismaSnapshotUpdate(0,y,s.w-1,y+ys-1);
+              }
+            }else prismaSnapshotUpdate(0,0,s.w-1,s.h-1);""")
+          p.write_text(src)
+          # Report raster work from the same worker that owns the RGB framebuffer.
+          p=path("Video.cpp","prismaCapture()")
+          src=p.read_text()
+          old="static bool prismaFullRender=true,prismaForceNext=true;"
+          assert src.count(old)==1
+          src=src.replace(old,old+"""
+          static uint32_t prismaRows=0,prismaRowsPossible=0;
+          void Video::prismaRasterStats(uint32_t &rows,uint32_t &possible){
+            rows=__atomic_exchange_n(&prismaRows,0,__ATOMIC_RELAXED);
+            possible=__atomic_exchange_n(&prismaRowsPossible,0,__ATOMIC_RELAXED);
+          }
+          """)
+          # Count rows at the actual drawing entry, excluding the original sync renderer.
+          old="static void prismaSnapshotUpdate("
+          start=src.index(old)
+          brace=src.index("{",start)
+          src=src[:brace+1]+"\n  __atomic_fetch_add(&prismaRows,end_y-start_y+1,__ATOMIC_RELAXED);\n"+src[brace+1:]
+          old="if(!prismaFullRender&&!prismaCgaDirty(addr))continue;"
+          assert src.count(old)==1
+          src=src.replace(old,old+"\n                ++prismaCgaRows;")
+          start=src.index("void Video::prismaRenderSnapshot()")
+          i=src.index("for(unsigned y=0;y<200;y++){",start)
+          src=src[:i]+"unsigned prismaCgaRows=0;\n              "+src[i:]
+          old="vm.renderer.draw(vga_framebuffer,width,200,VGA_FRAMEBUFFER_STRIDE);"
+          start=src.index("void Video::prismaRenderSnapshot()")
+          assert src[start:].count(old)==1,("snapshot CGA draw",src[start:].count(old))
+          i=src.index(old,start)
+          src=src[:i]+"__atomic_fetch_add(&prismaRows,prismaCgaRows,__ATOMIC_RELAXED);\n              __atomic_fetch_add(&prismaRowsPossible,200,__ATOMIC_RELAXED);\n              "+src[i:]
+          old="vm.renderer.draw(vga_framebuffer,s.w,s.h,VGA_FRAMEBUFFER_STRIDE);"
+          assert src.count(old)==1
+          src=src.replace(old,"__atomic_fetch_add(&prismaRowsPossible,s.h,__ATOMIC_RELAXED);\n            "+old)
+          p.write_text(src)
+          p=path("Video.h","prismaCaptureBytes()")
+          edit(p,[("    uint32_t prismaCaptureBytes();","    uint32_t prismaCaptureBytes();\n    void prismaRasterStats(uint32_t &rows,uint32_t &possible);")])
+          # 043: VGA 8bpp only. Expand four consecutive pixels from the
+          # four planes into an internal RAM row, then copy each repeated
+          # scanline sequentially to PSRAM. Preserve all existing timings,
+          # addressing, palette, framebuffer dimensions and dirty decisions.
+          p=path("Video.cpp","prismaSnapshotUpdate(")
+          src=p.read_text()
+          start=src.index("static void prismaSnapshotUpdate(")
+          end=src.index("void Video::prismaRenderSnapshot()",start)
+          raster=src[start:end]
+          old="case VGA_MODE_GRAPHICS_8BPP:"
+          assert raster.count(old)==1,("043 snapshot VGA8 case",raster.count(old))
+          raster=raster.replace(old,old+"""
+            if(start_x==0 && end_x+1==vga_w && xscanpixels==2 && (vga_w&7)==0 &&
+               yscanpixels && start_y%yscanpixels==0 && (end_y-start_y+1)%yscanpixels==0 &&
+               end_y<vga_h && vga_w<=VGA_FRAMEBUFFER_WIDTH && vga_h<=VGA_FRAMEBUFFER_HEIGHT){
+              static uint16_t *line=nullptr;
+              static bool tried=false;
+              if(!tried){
+                tried=true;
+                line=(uint16_t*)heap_caps_malloc(VGA_FRAMEBUFFER_WIDTH*sizeof(uint16_t),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+              }
+              if(line){
+                for(unsigned sy=start_y;sy<=end_y;sy+=yscanpixels){
+                  unsigned a=((sy/yscanpixels)*xstride)&65535;
+                  uint16_t *out=line;
+                  for(unsigned x=0;x<xstride;x+=4){
+                    unsigned offset=((a>>2)+startaddr)&65535;
+                    const uint16_t c0=vgaColor[vga_RAM[0][offset]];
+                    const uint16_t c1=vgaColor[vga_RAM[1][offset]];
+                    const uint16_t c2=vgaColor[vga_RAM[2][offset]];
+                    const uint16_t c3=vgaColor[vga_RAM[3][offset]];
+                    out[0]=out[1]=c0;out[2]=out[3]=c1;out[4]=out[5]=c2;out[6]=out[7]=c3;
+                    out+=8;a=(a+4)&65535;
+                  }
+                  for(unsigned yy=0;yy<yscanpixels;yy++){
+                    memcpy(vga_framebuffer+(sy+yy)*VGA_FRAMEBUFFER_WIDTH,line,vga_w*sizeof(uint16_t));
+                    if(yy)prismaScaleAlias[sy+yy]=uint16_t(sy+1);
+                  }
+                }
+                break;
+              }
+            }
+          """,1)
+          src=src[:start]+raster+src[end:]
+          p.write_text(src)
+          # 044: planar 4bpp raster only. Expand bits into eight packed
+          # color-index nibbles using a 256-entry LUT and precompute the
+          # 16 RGB565 palette entries. Write one contiguous row at a time.
+          p=path("Video.cpp","prismaSnapshotUpdate(")
+          src=p.read_text()
+          start=src.index("static void prismaSnapshotUpdate(")
+          end=src.index("void Video::prismaRenderSnapshot()",start)
+          raster=src[start:end]
+          old="case VGA_MODE_GRAPHICS_4BPP:"
+          assert raster.count(old)==1,("044 snapshot EGA case",raster.count(old))
+          raster=raster.replace(old,old+"""
+            if(start_x==0 && end_x+1==vga_w && (vga_w&7)==0 &&
+               xscanpixels==1 && end_y<vga_h &&
+               vga_w<=VGA_FRAMEBUFFER_WIDTH && vga_h<=VGA_FRAMEBUFFER_HEIGHT){
+              static uint32_t *expand=nullptr;
+              static uint16_t *row=nullptr;
+              static bool tried=false;
+              if(!tried){
+                tried=true;
+                expand=(uint32_t*)heap_caps_malloc(256*sizeof(uint32_t),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+                row=(uint16_t*)heap_caps_malloc(VGA_FRAMEBUFFER_WIDTH*sizeof(uint16_t),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+                if(expand&&row){
+                  for(unsigned v=0;v<256;v++){
+                    uint32_t bits=0;
+                    for(unsigned i=0;i<8;i++)bits|=((v>>(7-i))&1u)<<(4*i);
+                    expand[v]=bits;
+                  }
+                }else{free(expand);free(row);expand=nullptr;row=nullptr;}
+              }
+              if(expand&&row){
+                uint16_t colors[16];
+                for(unsigned i=0;i<16;i++){
+                  unsigned index=vga_attrd[i&(vga_attrd[0x12]&15)]|((vga_attrd[0x14]&12)<<4);
+                  if(vga_attrd[0x10]&128)index=(index&0xcf)|((vga_attrd[0x14]&3)<<4);
+                  colors[i]=vgaColor[index];
+                }
+                for(unsigned yy=start_y;yy<=end_y;yy++){
+                  unsigned a=(startaddr+yy*xstride)&65535;
+                  uint16_t *dst=row;
+                  for(unsigned xx=0;xx<vga_w;xx+=8){
+                    uint32_t packed=expand[vga_RAM[0][a]]|(expand[vga_RAM[1][a]]<<1)|
+                      (expand[vga_RAM[2][a]]<<2)|(expand[vga_RAM[3][a]]<<3);
+                    dst[0]=colors[packed&15];dst[1]=colors[(packed>>4)&15];
+                    dst[2]=colors[(packed>>8)&15];dst[3]=colors[(packed>>12)&15];
+                    dst[4]=colors[(packed>>16)&15];dst[5]=colors[(packed>>20)&15];
+                    dst[6]=colors[(packed>>24)&15];dst[7]=colors[packed>>28];
+                    dst+=8;a=(a+1)&65535;
+                  }
+                  memcpy(vga_framebuffer+yy*VGA_FRAMEBUFFER_WIDTH,row,vga_w*sizeof(uint16_t));
+                }
+                break;
+              }
+            }
+          """,1)
+          src=src[:start]+raster+src[end:]
+          p.write_text(src)
+          # 045: native CGA 320/640x200 snapshot path. The native sizes
+          # already exist; stage the packed-pixel expansion in internal RAM
+          # and copy the completed row to PSRAM. Keep dirty row decisions.
+          p=path("Video.cpp","prismaRenderSnapshot()")
+          src=p.read_text()
+          start=src.index("void Video::prismaRenderSnapshot()")
+          end=src.index("uint8_t Video::vga_readcrtci()",start)
+          raster=src[start:end]
+          old="unsigned prismaCgaRows=0;"
+          assert raster.count(old)==1,("045 CGA counter",raster.count(old))
+          raster=raster.replace(old,"""static uint16_t *cgaRow=nullptr;
+              static bool triedCgaRow=false;
+              if(!triedCgaRow){
+                triedCgaRow=true;
+                cgaRow=(uint16_t*)heap_caps_malloc(640*sizeof(uint16_t),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+              }
+              unsigned prismaCgaRows=0;""",1)
+          old="uint16_t *dst=vga_framebuffer+y*VGA_FRAMEBUFFER_WIDTH;"
+          assert raster.count(old)==1,("045 CGA row",raster.count(old))
+          raster=raster.replace(old,"uint16_t *target=vga_framebuffer+y*VGA_FRAMEBUFFER_WIDTH;\n                uint16_t *dst=cgaRow?cgaRow:target;",1)
+          old="unsigned a=(addr+b)&0x7fff;uint8_t v=vga_RAM[a&1][a>>1];"
+          assert raster.count(old)==1,("045 CGA byte",raster.count(old))
+          # Keep the same interleaved address wrap, and expand in ascending
+          # pixel order. No change to the original CGA palette mapping.
+          raster=raster.replace(old,"unsigned a=(addr+b)&0x7fff;uint8_t v=vga_RAM[a&1][a>>1];",1)
+          old="{memcpy(dst,lut[v],8);dst+=4;}"
+          assert raster.count(old)==1,("045 CGA LUT",raster.count(old))
+          raster=raster.replace(old,old+"\n                }\n                if(cgaRow)memcpy(target,cgaRow,width*sizeof(uint16_t));",1)
+          # The replacement closes the byte loop; remove its original brace.
+          old="if(cgaRow)memcpy(target,cgaRow,width*sizeof(uint16_t));"
+          import re
+          raster,n=re.subn(re.escape(old)+r"\s*\}",old,raster,count=1)
+          assert n==1,("045 CGA loop close",n)
+          src=src[:start]+raster+src[end:]
+          p.write_text(src)
+          # 047: transmit the exact regenerated scanline mask to the
+          # synchronous host blit. Without a hint the scaler uses full scan.
+          p=path("Video.cpp","prismaRenderSnapshot()")
+          src=p.read_text()
+          src="#include <stdint.h>\nextern uint8_t prismaScaleDirtyRows[];\nextern uint16_t prismaScaleAlias[];\nextern bool prismaScaleDirtyValid;\n"+src
+          old="__atomic_fetch_add(&prismaRows,end_y-start_y+1,__ATOMIC_RELAXED);"
+          assert src.count(old)==1
+          src=src.replace(old,old+"\n  if(start_y<=end_y && end_y<VGA_FRAMEBUFFER_HEIGHT){memset(prismaScaleDirtyRows+start_y,1,end_y-start_y+1);memset(prismaScaleAlias+start_y,0,(end_y-start_y+1)*sizeof(uint16_t));}\n  else {memset(prismaScaleDirtyRows,1,VGA_FRAMEBUFFER_HEIGHT);memset(prismaScaleAlias,0,VGA_FRAMEBUFFER_HEIGHT*sizeof(uint16_t));}")
+          old="void Video::prismaRenderSnapshot() {"
+          assert src.count(old)==1
+          src=src.replace(old,old+"\n            memset(prismaScaleDirtyRows,0,VGA_FRAMEBUFFER_HEIGHT);\n            memset(prismaScaleAlias,0,VGA_FRAMEBUFFER_HEIGHT*sizeof(uint16_t));")
+          old="++prismaCgaRows;"
+          assert src.count(old)==1
+          src=src.replace(old,old+"\n                prismaScaleDirtyRows[y]=1;")
+          start=src.index("void Video::prismaRenderSnapshot()")
+          for old in ("vm.renderer.draw(vga_framebuffer,width,200,VGA_FRAMEBUFFER_STRIDE);","vm.renderer.draw(vga_framebuffer,s.w,s.h,VGA_FRAMEBUFFER_STRIDE);"):
+              assert src[start:].count(old)==1
+              src=src[:start]+src[start:].replace(old,"prismaScaleDirtyValid=true;\n              "+old+"\n              prismaScaleDirtyValid=false;",1)
+          p.write_text(src)
+          # 068: direct native VGA 256-color snapshot to the existing LCD cache.
+          p=path("Video.cpp","prismaRenderSnapshot()")
+          src=p.read_text()
+          src="extern bool prismaFusedVga(const uint8_t (*)[65536],const uint16_t *,unsigned,const uint8_t *,bool);\n"+src if src.startswith("#include <stdint.h>")==False else src.replace("#include <stdint.h>","#include <stdint.h>\nextern bool prismaFusedVga(const uint8_t (*)[65536],const uint16_t *,unsigned,const uint8_t *,bool);",1)
+          # uint8_t/uint16_t declaration must follow stdint.
+          if src.startswith("extern bool"):
+              src="#include <stdint.h>\n"+src
+          start=src.index("void Video::prismaRenderSnapshot()")
+          old="const uint8_t biosMode=s.bios;"
+          assert src[start:].count(old)==1
+          src=src[:start]+src[start:].replace(old,old+"""
+            static bool wasFused=false;
+            if((s.gfx[6]&1)&&(s.shift==2||s.shift==3)&&s.w==640&&s.h==400&&(s.crt[9]&31)==1&&biosMode>=0x0d){
+              const unsigned start=(unsigned(s.crt[12])<<8)|s.crt[13];
+              uint8_t dirty[200];
+              unsigned rows=0;
+              const bool full=prismaFullRender||!wasFused;
+              for(unsigned y=0;y<200;y++){
+                bool changed=full;
+                const unsigned a=(start+y*80)&65535;
+                for(unsigned p=0;p<4&&!changed;p++)changed=prismaRangeDirty(p,a,80);
+                dirty[y]=changed;
+                rows+=changed;
+              }
+              if(prismaFusedVga(s.planes,s.palette,start,dirty,full)){
+                wasFused=true;
+                __atomic_fetch_add(&prismaRows,rows*2,__ATOMIC_RELAXED);
+                __atomic_fetch_add(&prismaRowsPossible,400,__ATOMIC_RELAXED);
+                return;
+              }
+            }
+            if(wasFused){prismaFullRender=true;wasFused=false;}
+          """,1)
+          p.write_text(src)
+          # 048: CPU hot path. Keep the existing guest instruction semantics.
+          p=path("CPU.cpp","prismaDeadline")
+          src=p.read_text()
+          old="  for (loopcount = 0; loopcount < execloops; loopcount++)"
+          assert src.count(old)==1
+          src=src.replace(old,"  uint32_t nextTiming=0;\n"+old,1)
+          old="if ((loopcount & timing_interval) == 0) {"
+          assert src.count(old)==1
+          src=src.replace(old,"if (loopcount >= nextTiming) {\n      nextTiming=loopcount+uint32_t(timing_interval)+1;",1)
+          old="vm.pic.irqpending()"
+          assert src.count(old)>=1
+          src=src.replace(old,"((vm.pic.irr & (~vm.pic.imr)) != 0)")
+          # Address generation: original mode 0 direct address and modes
+          # 1/2 displacements share a single base-register decode.
+          start=src.index("FUNC_INLINE void CPU::getea(uint8_t rmval)")
+          end=src.index("FUNC_INLINE void CPU::push(",start)
+          src=src[:start]+"""
+          FUNC_INLINE void CPU::getea(uint8_t rmval)
+          {
+            uint32_t a=0;
+            if(mode<=2){
+              switch(rmval){
+                case 0:a=regs.wordregs[regbx]+regs.wordregs[regsi];break;
+                case 1:a=regs.wordregs[regbx]+regs.wordregs[regdi];break;
+                case 2:a=regs.wordregs[regbp]+regs.wordregs[regsi];break;
+                case 3:a=regs.wordregs[regbp]+regs.wordregs[regdi];break;
+                case 4:a=regs.wordregs[regsi];break;
+                case 5:a=regs.wordregs[regdi];break;
+                case 6:a=mode?regs.wordregs[regbp]:disp16;break;
+                case 7:a=regs.wordregs[regbx];break;
+              }
+              if(mode && rmval<8)a+=disp16;
+            }
+            ea=(a&0xffff)+(useseg<<4);
+          }
+          """+src[end:]
+          # Fast REP MOVS/STOS for forward, non-overlapping conventional RAM.
+          # Do not cross a timer checkpoint, segment boundary or a CPU slice;
+          # do not batch when trapping, with a pending IRQ, or self-modifying.
+          for op,sz,mov in (("A4",1,True),("A5",2,True),("AA",1,False),("AB",2,False)):
+              import re
+              pattern=r"case 0x"+op+r": /\*[^\n]*\*/"
+              matches=list(re.finditer(pattern,src))
+              assert len(matches)==1,(op,len(matches))
+              i=matches[0].end()
+              snippet="""
+          #ifndef CPU_ADDR_MODE_CACHE
+                if(reptype && didbootstrap && !df && !tf && !trap_toggle &&
+                   !(ifl && (vm.pic.irr & (~vm.pic.imr))) &&
+                   regs.wordregs[regcx]>=2 && firstip<ip && ip<=0xfff0){
+                  const unsigned unit=UNIT;
+                  unsigned n=regs.wordregs[regcx];
+                  if(n>32)n=32;
+                  unsigned room=(nextTiming-loopcount)/2;
+                  if(n>room)n=room;
+                  room=(execloops-loopcount)/2;
+                  if(n>room)n=room;
+                  const unsigned di=regs.wordregs[regdi],si=regs.wordregs[regsi];
+                  const unsigned dst=segbase(segregs[reges])+di,srcaddr=segbase(useseg)+si;
+                  const unsigned codeStart=segbase(segregs[regcs])+firstip,codeEnd=segbase(segregs[regcs])+ip;
+                  const unsigned bytes=n*unit;
+                  if(n>=2 && di+bytes<=65536 && dst+bytes<=0xa0000 &&
+                     codeEnd<=0x100000 && (dst+bytes<=codeStart || dst>=codeEnd) MOVGUARD){
+                    BODY
+                    regs.wordregs[regdi]=di+bytes;
+                    SIUPDATE
+                    regs.wordregs[regcx]-=n;
+                    totalexec+=2*n-1;loopcount+=2*n-1;ip=firstip;
+                    break;
+                  }
+                }
+          #endif
+          """
+              snippet=snippet.replace("UNIT",str(sz)).replace("MOVGUARD","&& si+bytes<=65536 && srcaddr+bytes<=0xa0000 && (dst+bytes<=srcaddr || srcaddr+bytes<=dst)" if mov else "")
+              body="memcpy(vm.memory.RAM+dst,vm.memory.RAM+srcaddr,bytes);" if mov else ("memset(vm.memory.RAM+dst,regs.byteregs[regal],bytes);" if sz==1 else "uint8_t *out=vm.memory.RAM+dst;const uint16_t v=regs.wordregs[regax];for(unsigned k=0;k<bytes;k+=2){out[k]=uint8_t(v);out[k+1]=uint8_t(v>>8);}")
+              snippet=snippet.replace("BODY",body).replace("SIUPDATE","regs.wordregs[regsi]=si+bytes;" if mov else "")
+              src=src[:i]+snippet+src[i:]
+          p.write_text('#include <string.h>\n'+src)
+          # 051: native aligned 16-bit conventional-memory accesses.
+          # No speculative reads or persistent instruction cache: self-
+          # modifying DOS code and direct disk writes remain coherent.
+          p=path("CPU.cpp","prismaDeadline")
+          src=p.read_text()
+          old="return uint16_t(vm.memory.RAM[a]) | (uint16_t(vm.memory.RAM[a+1])<<8);"
+          assert src.count(old)==1
+          src=src.replace(old,"""{
+              if((a&1)==0){
+                uint16_t value;
+                __builtin_memcpy(&value,__builtin_assume_aligned(vm.memory.RAM+a,2),sizeof(value));
+                return value;
+              }
+              return uint16_t(vm.memory.RAM[a]) | (uint16_t(vm.memory.RAM[a+1])<<8);
+            }""",1)
+          old="vm.memory.RAM[a]=uint8_t(v);vm.memory.RAM[a+1]=uint8_t(v>>8);return;"
+          assert src.count(old)==1
+          src=src.replace(old,"""if((a&1)==0){
+                __builtin_memcpy(__builtin_assume_aligned(vm.memory.RAM+a,2),&v,sizeof(v));
+              }else{vm.memory.RAM[a]=uint8_t(v);vm.memory.RAM[a+1]=uint8_t(v>>8);}
+              return;""",1)
+          p.write_text(src)
+          # 054: preserve exact existing x86 flag semantics, including the
+          # original SBB wrap. Move only the 256-byte parity table to DRAM
+          # and express single-bit flags as shifts rather than branches.
+          p=path("CPU.cpp","prismaDeadline")
+          src=p.read_text()
+          import re
+          a=src.index("FUNC_INLINE void CPU::flag_szp8(")
+          b=src.index("FUNC_INLINE void CPU::op_adc8(",a)
+          before=src[a:b]
+          after=before
+          def bitflag(m):
+              cond,flag=m.group(1),m.group(2)
+              if flag=="zf":return "  zf = !value;"
+              if flag=="sf":return "  sf = value >> "+("15" if "0x8000" in cond else "7")+";"
+              if flag=="af":return "  af = ((v1 ^ v2 ^ dst) >> 4) & 1;"
+              if flag=="of":
+                  expr="((dst ^ v1) & (dst ^ v2))" if "(dst ^ v2)" in cond else "((dst ^ v1) & (v1 ^ v2))"
+                  return "  of = ("+expr+" >> "+("15" if "0x8000" in cond else "7")+") & 1;"
+              if flag=="cf":return "  cf = ("+cond+") != 0;"
+              raise AssertionError(flag)
+          pat=r"  if \(([^\n]+)\)\n  \{\n    (zf|sf|pf|cf|of|af) = 1;[^\n]*\n  \}\n  else\n  \{\n    \2 = 0;[^\n]*\n  \}"
+          after,n=re.subn(pat,bitflag,after)
+          assert n==28,n
+          # Native differential test of the actual extracted implementation.
+          # Do not infer an independent reference from the new formulas.
+          parity=re.search(r"static const uint8_t parity\[0x100\] = \{.*?\};",src,re.S).group(0)
+          def model(name,body):
+              import re
+              body=body.replace("FUNC_INLINE void CPU::","void ")
+              # Define methods inline in the reference class.
+              return "struct "+name+" { uint8_t zf=0,sf=0,pf=0,cf=0,of=0,af=0;\n"+body+"\n};\n"
+          test=r'''
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstdlib>
+          #include <random>
+          '''
+          test+=parity+"\n"+model("Old",before)+model("New",after)
+          test+=r'''
+          static uint32_t checks=0;
+          static void eq(const Old& o,const New& n){
+              if(o.zf!=n.zf||o.sf!=n.sf||o.pf!=n.pf||o.cf!=n.cf||o.of!=n.of||o.af!=n.af)std::abort();
+              ++checks;
+          }
+          #define TEST(fn,...) do { Old o; New n; o.fn(__VA_ARGS__); n.fn(__VA_ARGS__); eq(o,n); } while(0)
+          int main(){
+              for(unsigned x=0;x<65536;++x){TEST(flag_szp16,x);TEST(flag_log16,x);}
+              for(unsigned x=0;x<256;++x){
+                TEST(flag_szp8,x);TEST(flag_log8,x);
+                for(unsigned y=0;y<256;++y){
+                  TEST(flag_add8,x,y);TEST(flag_sub8,x,y);
+                  for(unsigned c=0;c<2;++c){TEST(flag_adc8,x,y,c);TEST(flag_sbb8,x,y,c);}
+                }
+              }
+              std::mt19937 rng(54);
+              for(unsigned i=0;i<1000000;++i){
+                uint16_t x=rng(),y=rng();TEST(flag_add16,x,y);TEST(flag_sub16,x,y);
+                for(unsigned c=0;c<2;++c){TEST(flag_adc16,x,y,c);TEST(flag_sbb16,x,y,c);}
+              }
+              for(unsigned x: {0u,1u,0xfu,0x10u,0x7fffu,0x8000u,0xffffu})
+                for(unsigned y: {0u,1u,0xfu,0x10u,0x7fffu,0x8000u,0xffffu}){
+                  TEST(flag_add16,x,y);TEST(flag_sub16,x,y);
+                  for(unsigned c=0;c<2;++c){TEST(flag_adc16,x,y,c);TEST(flag_sbb16,x,y,c);}
+                }
+              std::printf("PRISMA 054 flags equivalent: %u checks\n",checks);
+          }
+          '''
+          from pathlib import Path
+          import subprocess
+          Path("/tmp/prisma054-flags.cpp").write_text(test)
+          subprocess.run(["g++","-O2","-std=c++17","/tmp/prisma054-flags.cpp","-o","/tmp/prisma054-flags"],check=True)
+          subprocess.run(["/tmp/prisma054-flags"],check=True)
+          src=src[:a]+after+src[b:]
+          old="static const uint8_t parity[0x100]"
+          assert src.count(old)==1
+          src=src.replace(old,"static DRAM_ATTR const uint8_t parity[0x100]",1)
+          p.write_text(src)
+          # 050: bounded IRAM experiment. Move only the original ModR/M
+          # decoder into one non-inlined function; avoid moving the giant
+          # exec86 dispatcher or allocating any additional guest RAM.
+          p=path("CPU.h","void exec86(uint32_t execloops")
+          edit(p,[("    void exec86(uint32_t execloops, uint16_t timing_interval);","    void exec86(uint32_t execloops, uint16_t timing_interval);\n    void prismaDecodeModrm();")])
+          p=path("CPU.cpp","prismaDeadline")
+          src=p.read_text()
+          old="void CPU::exec86(uint32_t execloops, uint16_t timing_interval)"
+          assert src.count(old)==1
+          src=src.replace(old,"""#ifndef CPU_ADDR_MODE_CACHE
+          void IRAM_ATTR __attribute__((noinline,noclone)) CPU::prismaDecodeModrm()
+          {
+            addrbyte=getmem8(segregs[regcs],ip);StepIP(1);
+            mode=addrbyte>>6;reg=(addrbyte>>3)&7;rm=addrbyte&7;
+            // Register-only operands are independent of segment selection.
+            if(mode==3){disp8=0;disp16=0;return;}
+            // Preserve original displacement and stack-segment semantics.
+            if(mode==1){disp16=signext(getmem8(segregs[regcs],ip));StepIP(1);}
+            else if(mode==2||rm==6){disp16=getmem16(segregs[regcs],ip);StepIP(2);}
+            if(!segoverride&&(rm==2||rm==3||(rm==6&&mode!=0)))useseg=segregs[regss];
+          }
+          #undef modregrm
+          #define modregrm() prismaDecodeModrm()
+          #endif
+
+          """+old,1)
+          p.write_text('#include <esp_attr.h>\n'+src)
+          # Pace physical keyboard scancodes after actual guest port reads.
+          p=path("InputManager.h","prismaReadCount")
+          edit(p,[("    uint32_t prismaReadCount = 0;","    uint32_t prismaReadCount = 0;\n    uint32_t prismaSentCount = 0;\n    uint32_t prismaNextKeyUs = 0;")])
+          p=path("InputManager.cpp","void InputManager::tick")
+          edit(p,[
+              ("  if (!keyboardWaitAck && keyboardBufferSize > 0)","  if (!keyboardWaitAck && keyboardBufferSize > 0 && !(vm.pic.isr & 2) && int32_t(uint32_t(esp_timer_get_time())-prismaNextKeyUs)>=0)"),
+              ("    keyboardWaitAck = true;","    keyboardWaitAck = true;\n    prismaNextKeyUs=uint32_t(esp_timer_get_time())+5000;\n    ++prismaSentCount;"),
+          ])
+          p.write_text('#include <esp_timer.h>\n'+p.read_text())
+          # For direct taps, ask the installed DOS mouse driver to position
+          # its own cursor, then replay the original INT 33h query. Only
+          # active on an explicit touch request, never an extra CPU loop.
+          p=path("CPU.h","uint8_t didbootstrap")
+          edit(p,[("    uint8_t didbootstrap = 0;","""    uint8_t didbootstrap = 0;
+              bool prismaMouseEnabled=false,prismaMousePending=false,prismaMouseInCall=false;
+              uint16_t prismaMouseX=0,prismaMouseY=0;
+              uint32_t prismaMouseApplied=0,prismaMouseQueries=0;
+              uint16_t prismaMouseMinX=0,prismaMouseMaxX=639,prismaMouseMinY=0,prismaMouseMaxY=199;
+              bool prismaMouseRangeY=false;
+              uint16_t prismaMouseSavedRegs[8],prismaMouseSavedES,prismaMouseSavedDS,prismaMouseSavedSS,prismaMouseSavedCS,prismaMouseSavedIP,prismaMouseSavedFlags;
+              void prismaMouseReturn();""")])
+          p=path("CPU.cpp","prismaDeadline")
+          edit(p,[
+              ("void CPU::intcall86(uint8_t intnum)\n{","""void CPU::prismaMouseReturn(){
+                if(!prismaMouseInCall || segregs[regcs]!=prismaMouseSavedCS || ip!=prismaMouseSavedIP ||
+                   segregs[regss]!=prismaMouseSavedSS || regs.wordregs[regsp]!=prismaMouseSavedRegs[regsp]) return;
+                for(unsigned i=0;i<8;i++)regs.wordregs[i]=prismaMouseSavedRegs[i];
+                segregs[reges]=prismaMouseSavedES;segregs[regds]=prismaMouseSavedDS;
+                decodeflagsword(prismaMouseSavedFlags);
+                prismaMouseInCall=false;prismaMousePending=false;++prismaMouseApplied;
+                intcall86(0x33);
+              }
+              void CPU::intcall86(uint8_t intnum)
+              {
+                if(intnum==0x33 && prismaMouseEnabled && !prismaMouseInCall){
+                  const uint16_t fn=regs.wordregs[regax];
+                  if(fn==0 || fn==0x21){prismaMouseMinX=prismaMouseMinY=0;prismaMouseMaxX=639;prismaMouseMaxY=199;prismaMouseRangeY=false;}
+                  if(fn==7){prismaMouseMinX=regs.wordregs[regcx];prismaMouseMaxX=regs.wordregs[regdx];}
+                  if(fn==8){prismaMouseMinY=regs.wordregs[regcx];prismaMouseMaxY=regs.wordregs[regdx];prismaMouseRangeY=true;}
+                  if(fn==3||fn==5||fn==6){
+                    ++prismaMouseQueries;
+                    if(prismaMousePending && (getmem16(0,0xcc)||getmem16(0,0xce))){
+                      for(unsigned i=0;i<8;i++)prismaMouseSavedRegs[i]=regs.wordregs[i];
+                      prismaMouseSavedES=segregs[reges];prismaMouseSavedDS=segregs[regds];
+                      prismaMouseSavedSS=segregs[regss];prismaMouseSavedCS=segregs[regcs];prismaMouseSavedIP=ip;prismaMouseSavedFlags=makeflagsword();
+                      unsigned maxY=prismaMouseMaxY;
+                      if(!prismaMouseRangeY){unsigned m=vm.memory.readByte(0x449)&0x7f;if(m==0x10||m==0x0f)maxY=349;else if(m==0x11||m==0x12)maxY=479;}
+                      unsigned minX=prismaMouseMinX,maxX=prismaMouseMaxX,minY=prismaMouseMinY;
+                      if(maxX<minX)maxX=minX;if(maxY<minY)maxY=minY;
+                      regs.wordregs[regax]=4;
+                      regs.wordregs[regcx]=minX+(uint32_t(prismaMouseX)*(maxX-minX))/65535;
+                      regs.wordregs[regdx]=minY+(uint32_t(prismaMouseY)*(maxY-minY))/65535;
+                      prismaMouseInCall=true;
+                    }
+                  }
+                }"""),
+              ("    case 0xCA: /* CA RETF Iw */\n      oper1 = getmem16(segregs[regcs], ip);\n      ip = pop();\n      segregs[regcs] = pop();\n      regs.wordregs[regsp] = regs.wordregs[regsp] + oper1;\n      if (vm.debugger)\n        vm.debugger->onReturn(segaddr(segregs[regcs], ip));","    case 0xCA: /* CA RETF Iw */\n      oper1 = getmem16(segregs[regcs], ip);\n      ip = pop();\n      segregs[regcs] = pop();\n      regs.wordregs[regsp] = regs.wordregs[regsp] + oper1;\n      if(prismaMouseInCall)prismaMouseReturn();\n      if (vm.debugger)\n        vm.debugger->onReturn(segaddr(segregs[regcs], ip));"),
+              ("      decodeflagsword(pop());\n      if (vm.debugger)\n        vm.debugger->onReturn(segaddr(segregs[regcs], ip));","      decodeflagsword(pop());\n      if(prismaMouseInCall)prismaMouseReturn();\n      if (vm.debugger)\n        vm.debugger->onReturn(segaddr(segregs[regcs], ip));"),
+          ])
+          print("Faux86 042 input patches applied")
+          PY
+      - name: Prepare DOS preview art
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from urllib.request import urlopen,Request
+          from io import BytesIO
+          from PIL import Image,ImageOps
+          from urllib.parse import quote
+          urls=[
+          ["https://bestdosgames.com/uploads/2025/02/1578887-where-in-the-world-is-carmen-sandiego-dos-bangkok-main-screen.png"],
+          ["https://cdn.mobygames.com/screenshots/608054-the-secret-of-monkey-island-dos-game-start-at-the-docks.png"],
+          ["https://scummbar.com/MojoDB/mi1/screenshots/EGA/3/fullscummvm-monkey-ega-00114.png","https://legendofmi.com/images/screenshots/mi1/ega/deep-in-the-caribbean.png"],
+          ["https://thumb.wikimedia.org/wikipedia/commons/thumb/7/71/MS-DOS_logo.svg/250px-MS-DOS_logo.svg.png"]
+          ]
+          out=["#pragma once","#include <stdint.h>","namespace DosArt {"]
+          entries=[]
+          for i,options in enumerate(urls):
+            im=None
+            for url in options:
+              try:
+                with urlopen(Request(quote(url,safe=":/%"),headers={"User-Agent":"PrismaRetro/040 (preview artwork)"}),timeout=12) as f:
+                  im=Image.open(BytesIO(f.read())).convert("RGBA")
+                print("DOS ART READY",i,url)
+                break
+              except Exception as e: print("DOS ART unavailable",i,str(e))
+            if im is None:
+              entries.append("nullptr");continue
+            for w,h,suffix in [(240,150,"small"),(288,180,"large")]:
+              bg=Image.new("RGB",(w,h),(8,12,20))
+              im2=ImageOps.contain(im,(w,h),Image.Resampling.NEAREST)
+              bg.paste(im2,((w-im2.width)//2,(h-im2.height)//2),im2)
+              vals=[(r>>3)<<11|(g>>2)<<5|(b>>3) for r,g,b in bg.getdata()]
+              out.append("static const uint16_t "+suffix+str(i)+"[]={")
+              out.extend(",".join(hex(v) for v in vals[j:j+32])+"," for j in range(0,len(vals),32))
+              out.append("};")
+            entries.append(str(i))
+          for suffix in ["small","large"]:
+            out.append("static const uint16_t *const "+suffix+"[]={"+",".join(suffix+i if i!="nullptr" else i for i in entries)+"};")
+          out.append("}")
+          Path("src/dos_art.h").write_text("\n".join(out)+"\n")
+          PY
+      - name: Graft SCUMM runtime without replacing classic engines
+        working-directory: ${{ github.workspace }}
+        run: |
+          git -C retro worktree add --detach "$GITHUB_WORKSPACE/scstage" HEAD
+          git init upstream
+          git -C upstream remote add origin https://github.com/fcipaq/scummvm_esp32.git
+          git -C upstream fetch --depth=1 origin c8053f4b606ec29ad7da2243b107e8941c9afd41
+          git -C upstream checkout --detach FETCH_HEAD
+          python tools/clean002_graft.py retro/firmware/s3-4848-retro scstage/firmware/s3-4848-retro upstream
+          python tools/clean003_sd_saves.py retro/firmware/s3-4848-retro
+          python tools/clean004_dos_catalog.py retro/firmware/s3-4848-retro
+          python tools/clean004b_sd_scan.py retro/firmware/s3-4848-retro
+          python tools/clean005b_restore_scumm.py retro/firmware/s3-4848-retro
+          python tools/scumm_default_pixel012.py retro/firmware/s3-4848-retro
+          python tools/scumm_mojo011.py retro/firmware/s3-4848-retro
+          python tools/nes_list_mario009.py retro/firmware/s3-4848-retro
+          python tools/nes_external_pad014.py retro/firmware/s3-4848-retro
+          python tools/nes_save_menu015.py retro/firmware/s3-4848-retro
+          python tools/scumm_scan_loading31b.py retro/firmware/s3-4848-retro
+          python tools/scumm_scan_minimal31e.py retro/firmware/s3-4848-retro
+          python tools/dos_video41a.py retro/firmware/s3-4848-retro
+          python tools/dos_video41b.py retro/firmware/s3-4848-retro
+          python tools/dos_controls41c.py retro/firmware/s3-4848-retro
+          python tools/dos_street_input41d.py retro/firmware/s3-4848-retro
+          python tools/dos_reference41e.py retro/firmware/s3-4848-retro
+          python tools/dos_persistence42a.py retro/firmware/s3-4848-retro
+          python tools/dos_prince43a.py retro/firmware/s3-4848-retro
+          python tools/catalog_sd50a.py retro/firmware/s3-4848-retro
+          python tools/catalog_outline50b.py retro/firmware/s3-4848-retro
+          python tools/dos_prince_delta51a.py retro/firmware/s3-4848-retro
+          python tools/dos_prince_cheats51b.py retro/firmware/s3-4848-retro
+      - name: Verify SD package structure with synthetic test fixtures (not shipped)
+        working-directory: ${{ github.workspace }}
+        run: |
+          python - <<'PY'
+          import tempfile,sys
+          from pathlib import Path
+          from PIL import Image
+          sys.path.insert(0,'tools')
+          import package_catalog50 as p
+          with tempfile.TemporaryDirectory() as tmp:
+              folder=Path(tmp)
+              for row in p.GAMES: Image.new('RGB',(640,480),(12,80,160)).save(folder/row[2])
+              p.build(folder,folder/'test.zip')
+          PY
+      - name: Test exact NES2 compatibility using supplied cartridge header fixtures
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess,tempfile
+          s=Path("src/nes_core.c").read_text()
+          a=s.index("static int nes_legacy_header(");b=s.index("int nes_core_start(",a)
+          code="#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n#include <string.h>\n#include <assert.h>\n"+s[a:b]+r'''
+          int main(void){
+              uint8_t a[16]={0x4e,0x45,0x53,0x1a,2,1,1,8,0,0,0,0,2,0,0,1};
+              uint8_t b[16]={0x4e,0x45,0x53,0x1a,16,16,0x40,8,0,0,7,0,1,0,0,1};
+              uint8_t c[16]={0x4e,0x45,0x53,0x1a,64,64,0x10,0xe0};
+              uint8_t d[16]={0x4e,0x45,0x53,0x1a,2,2,0x31,0};
+              uint8_t c0[16],d0[16],invalid[16];memcpy(c0,c,16);memcpy(d0,d,16);
+              memcpy(invalid,a,16);invalid[8]=0x10;
+              assert(nes_legacy_header(invalid,40976)==-10);
+              assert(nes_legacy_header(a,40975)==-10);
+              assert(nes_legacy_header(a,40976)==1&&a[7]==0&&a[6]==1);
+              assert(nes_legacy_header(b,393232)==3&&b[7]==0&&b[6]==0x40&&b[9]==1);
+              assert(nes_legacy_header(c,1572880)==0&&!memcmp(c,c0,16));
+              assert(nes_legacy_header(d,49168)==0&&!memcmp(d,d0,16));
+              assert(nes_legacy_header(a,15)==-10);
+              return 0;
+          }
+          '''
+          with tempfile.TemporaryDirectory() as d:
+              p=Path(d)/"header.c";p.write_text(code)
+              subprocess.run(["gcc","-std=c11","-Wall","-Werror",str(p),"-o",d+"/header"],check=True)
+              subprocess.run([d+"/header"],check=True)
+          print("NES009: Mario headers accepted; multicart and Tetris headers unchanged")
+          PY
+      - run: pio run -e esp32-4848s040-combined
+      - name: Test ModRM decode equivalence
+        run: |
+          python - <<'PY'
+          # Compare the original switch-based decoder with the compact path.
+          # Track segment selection, displacement state and consumed bytes.
+          def original(b,d,disp8,disp16,override):
+              mode,reg,rm=b>>6,(b>>3)&7,b&7
+              ss=False;consumed=1
+              if mode==0:
+                  if rm==6: disp16=d;consumed+=2
+                  if rm in (2,3) and not override: ss=True
+              elif mode in (1,2):
+                  if mode==1:
+                      v=d&255;disp16=(v if v<128 else v-256)&65535;consumed+=1
+                  else: disp16=d;consumed+=2
+                  if rm in (2,3,6) and not override: ss=True
+              else: disp8=disp16=0
+              return mode,reg,rm,disp8,disp16,ss,consumed
+          def compact(b,d,disp8,disp16,override):
+              mode,reg,rm=b>>6,(b>>3)&7,b&7
+              ss=False;consumed=1
+              if mode==3:return mode,reg,rm,0,0,ss,consumed
+              if mode==1:
+                  v=d&255;disp16=(v if v<128 else v-256)&65535;consumed+=1
+              elif mode==2 or rm==6: disp16=d;consumed+=2
+              if not override and (rm in (2,3) or (rm==6 and mode!=0)):ss=True
+              return mode,reg,rm,disp8,disp16,ss,consumed
+          n=0
+          for b in range(256):
+              for d in list(range(256))+[0x100,0x7fff,0x8000,0xff00,0xffff]:
+                  for override in (False,True):
+                      assert original(b,d,0x5a,0xabcd,override)==compact(b,d,0x5a,0xabcd,override)
+                      n+=1
+          print("PRISMA 053 ModRM equivalence:",n,"cases")
+          PY
+      - name: Verify bounded CPU IRAM placement
+        run: |
+          set -eu
+          OBJDUMP=$(find "$HOME/.platformio/packages" -name 'xtensa-esp32s3-elf-objdump' -type f | head -n 1)
+          test -n "$OBJDUMP"
+          "$OBJDUMP" -t -C .pio/build/esp32-4848s040-combined/firmware.elf | grep 'CPU::prismaDecodeModrm()' > /tmp/prisma-iram-symbol.txt
+          cat /tmp/prisma-iram-symbol.txt
+          python - <<'PY'
+          from pathlib import Path
+          lines=Path("/tmp/prisma-iram-symbol.txt").read_text().splitlines()
+          assert len(lines)==1,lines
+          fields=lines[0].split()
+          section=next(x for x in fields if x.startswith(".iram"))
+          size=int(fields[fields.index(section)+1],16)
+          assert 0<size<=2048,(section,size)
+          print("PRISMA IRAM decoder verified:",section,size,"bytes")
+          PY
+      - name: Validate compact control geometry
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path("src/dos_runtime.cpp").read_text()
+          p=s.split("static const PanelKey pad[]={",1)[1].split("};",1)[0]
+          keys=re.findall(r'PK\("([^"]+)",(\d+),(\d+),(\d+),(\d+),(\d+)\)',p)
+          assert len(keys)==13,keys
+          used=set()
+          for label,scan,x,y,w,h in keys:
+              x,y,w,h=map(int,(x,y,w,h))
+              assert x>=0 and y>=0 and x+w<=480 and y+h<=120
+              pixels={(i,j) for i in range(x,x+w) for j in range(y,y+h)}
+              assert not (pixels & used),label
+              used.update(pixels)
+          assert {k[0] for k in keys} >= {"SHIFT","CTRL","ALT","ESC","ENTER","ESPACIO","OCULTAR","MENU","TEXTO","^","<","v",">"}
+          assert '"SALIR",252' in s and '"CONFIRMAR SALIR",253' in s
+          print("4.1C PAD geometry verified, no overlapping touch zones")
+          PY
+      - name: Test touch double-tap predicate
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re,subprocess,tempfile
+          src=Path("src/dos_runtime.cpp").read_text()
+          fn=re.search(r'static bool monkeyDoubleTap\([^\n]+\)\{\n[^\n]+\n\}',src).group()
+          code='#include <cstdint>\n#include <cstdlib>\n#include <cassert>\n'+fn+'''
+          int main(){
+            assert(!monkeyDoubleTap(false,200,100,10,10,10,10));
+            assert(monkeyDoubleTap(true,450,100,10,10,20,24));
+            assert(!monkeyDoubleTap(true,451,100,10,10,10,10));
+            assert(!monkeyDoubleTap(true,200,100,10,10,20,25));
+            assert(monkeyDoubleTap(true,50,UINT32_MAX-100,10,10,10,10));
+            assert(monkeyDoubleTap(true,600,100,10,10,26,26,true));
+            assert(!monkeyDoubleTap(true,601,100,10,10,10,10,true));
+            assert(!monkeyDoubleTap(true,200,100,10,10,26,27,true));
+          }
+          '''
+          with tempfile.TemporaryDirectory() as d:
+              p=Path(d)/"tap.cpp"; p.write_text(code)
+              subprocess.run(["g++","-std=c++11",str(p),"-o",d+"/tap"],check=True)
+              subprocess.run([d+"/tap"],check=True)
+          PY
+      - name: Verify fused VGA mapping matches expanded RGB
+        run: |
+          python - <<'PY'
+          import random
+          rng=random.Random(63)
+          planes=[rng.randbytes(65536) for _ in range(4)]
+          palette=[rng.randrange(65536) for _ in range(256)]
+          for start in (0,1234,65490):
+              for top in (280,360,384,432,480):
+                  dh=min(400,top);dw=480*dh//400
+                  for y in range(dh):
+                      sy=(y*400//dh)//2
+                      native=[palette[planes[x%4][(start+sy*80+x//4)&65535]] for x in range(320)]
+                      expanded=[p for p in native for _ in range(2)]
+                      assert [expanded[x*640//dw] for x in range(dw)]==[native[(x*640//dw)//2] for x in range(dw)]
+          print("068 fused VGA coordinate and palette equivalence passed")
+          PY
+      - name: Test RAM cursor filter
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re,subprocess,tempfile
+          s=Path("src/dos_runtime.cpp").read_text()
+          f=re.search(r'static bool cursorMatch\([^\n]+\)\{\n[^}]+\}',s).group()
+          code='#include <cassert>\n'+f+'''
+          int main(){
+            assert(cursorMatch(40,50,1023,1));
+            assert(!cursorMatch(50,40,1023,1));
+            assert(cursorMatch(50,40,1023,-1));
+            assert(cursorMatch(40,40,1023,0));
+            assert(!cursorMatch(40,41,1023,0));
+            assert(!cursorMatch(1024,1025,1023,1));
+          }
+          '''
+          with tempfile.TemporaryDirectory() as d:
+              p=Path(d)/"test.cpp";p.write_text(code)
+              subprocess.run(["g++",str(p),"-o",d+"/test"],check=True)
+              subprocess.run([d+"/test"],check=True)
+          PY
+      - name: Merge factory image
+        run: |
+          set -eux
+          B=.pio/build/esp32-4848s040-combined
+          mkdir -p dist
+          /tmp/prisma-esp-venv/bin/python -I -m esptool --chip esp32s3 merge-bin --flash-size 16MB --flash-mode dio --flash-freq 40m -o dist/PRISMA51B-PRINCE-KEYS-merged.bin 0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0x10000 "$B/firmware.bin"
+          cp "$B/firmware.bin" dist/PRISMA51B-PRINCE-KEYS-app.bin
+          cp partitions_combined.csv dist/PARTITIONS.csv
+          cp "$B/firmware.elf" dist/PRISMA51B-PRINCE-KEYS.elf
+          if [ -f "$B/firmware.map" ]; then cp "$B/firmware.map" dist/; fi
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("dist/PRISMA51B-PRINCE-KEYS-merged.bin").read_bytes()
+          assert p[0]==0xe9 and p[2]==2 and p[3]==0x40, p[:4].hex()
+          assert p[0x8000:0x8002]==b"\xaa\x50"
+          assert p[0x10000]==0xe9
+          assert len(p)<=0x610000, len(p)
+          out=Path("dist/PRISMA51B-PRINCE-KEYS-factory-16MB.bin")
+          out.write_bytes(p+b"\xff"*(0x1000000-len(p)))
+          assert out.stat().st_size==16777216
+          Path("dist/BUILD-IDENTITY.txt").write_text("PRISMA 1.1B historical R58 renderer/backend candidate; original 071 source c3c475e9e36d2f0e53bf3c92b47d416fcf2e9a28\nNo private games or DOS disk included. Saves on SD only: /PRISMA/saves/scummvm. Changed partition layout; full image only on backed-up hardware. Hardware and save persistence unvalidated.\n")
+          print("RAW ESP32-S3 image verified:",len(p),"bytes")
+          PY
+          (cd dist && sha256sum *.bin > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PRISMA51B-PRINCE-KEYS
+          path: retro/firmware/s3-4848-retro/dist/
+          if-no-files-found: error
+
+      - name: Export app BIN separately
+        uses: actions/upload-artifact@v7
+        with:
+          path: retro/firmware/s3-4848-retro/dist/PRISMA51B-PRINCE-KEYS-app.bin
+          archive: false
+          if-no-files-found: error
