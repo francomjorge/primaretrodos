@@ -25,7 +25,7 @@ rep('if(!injectCommand(cmd)){Serial.println("DOS command rejected: not at empty 
      if(!textChar(13)){clearText();return true;}
    }else if(!injectCommand(cmd)){Serial.println("DOS command rejected: not at empty prompt");return true;}''')
 # Preserve the queued command in the sole IMPROVED launch branch.
-rep('activeGame=choice==0?0:choice+1;streetVgaSelected=false;clearText();','activeGame=choice==0?0:choice+1;streetVgaSelected=false;if(!(choice==1&&princeImproved))clearText();')
+rep('streetVgaAttempts=0;streetVgaAt=0;clearText();','streetVgaAttempts=0;streetVgaAt=0;if(!(choice==1&&princeImproved))clearText();')
 rep('{"REINICIAR NIVEL",30,29},{"INVERTIR",23,42}','{"REINICIAR NIVEL",30,29},{"INVERTIR",23,42},{"VERSION",47,29},{"COORDENADAS",46,42}')
 rep('for(unsigned i=0;i<10;++i)cell({princeCheats[i].label,uint8_t(210+i)},(i%2)*240,top+(i/2)*32,240,32);','for(unsigned i=0;i<12;++i)cell({princeCheats[i].label,uint8_t(210+i)},(i%2)*240,top+(i/2)*26,240,26);')
 rep('if(activeGame==2&&m==11)return y>=160?244:210+(y/32)*2+x/240;','if(activeGame==2&&m==11)return y>=160?244:y<156?210+(y/26)*2+x/240:0;')
