@@ -14,6 +14,23 @@ origin=upstream/"engines"/engine
 target=native/engine
 assert not target.exists()
 shutil.copytree(origin,target)
+# Adapt only newly imported engine sources to the older, stripped MetaEngine
+# ABI. Do not change shared virtual tables or the working SCUMM code.
+for p in target.rglob("*.cpp"):
+    text=p.read_text()
+    changed=text.replace("getEngineId() const override","getEngineId() const")
+    # This port deliberately restarts on exit; it does not support return-to-launcher.
+    changed=changed.replace("(f == kSupportsReturnToLauncher) ||","").replace("(f == kSupportsReturnToLauncher)","false")
+    if engine=="sci":
+        changed=changed.replace("SciEngine::saveGameState(int slot, const Common::String &desc, bool isAutosave)","SciEngine::saveGameState(int slot, const Common::String &desc)")
+    if changed!=text:p.write_text(changed)
+if engine=="sci":
+    p=target/"sci.h";s=p.read_text()
+    old="saveGameState(int slot, const Common::String &desc, bool isAutosave = false) override;"
+    assert s.count(old)==1
+    p.write_text(s.replace(old,"saveGameState(int slot, const Common::String &desc) override;"))
+# The engine's native save restrictions stay intact, especially SCI16.
+# Do not force runtime saving for Dr. Brain when upstream forbids it.
 # Exactly the upstream default object set, excluding optional AGOS2/SCI32.
 mk=(origin/"module.mk").read_text().replace("\\\n"," ")
 lines=mk.splitlines()
@@ -26,6 +43,30 @@ for obj in objects:
     p=Path(obj).with_suffix(".cpp")
     assert (target/p).is_file(),p
     sources.append((target/p).relative_to(root/"src").as_posix())
+# Import missing video modules only for SCI/Gob; do not overwrite common code.
+if engine in ("sci","gob"):
+    video=native/"video"
+    assert not video.exists()
+    shutil.copytree(upstream/"video",video)
+    needed=["video_decoder","coktel_decoder"]
+    if engine=="sci":needed+=["avi_decoder","qt_decoder"]
+    for name in needed:
+        p=video/(name+".cpp");assert p.is_file()
+        sources.append(p.relative_to(root/"src").as_posix())
+    # A few shared declarations are absent in the cut-down port. Copy only
+    # missing files, never replace existing headers, and compile their peers.
+    for rel in ["common/unicode-bidi.h","graphics/larryScale.h","gui/saveload.h","image/codecs/indeo3.h"]:
+        h=native/rel
+        if not h.exists() and (upstream/rel).is_file():
+            shutil.copy2(upstream/rel,h)
+            cpp=Path(rel).with_suffix(".cpp")
+            if (upstream/cpp).is_file() and not (native/cpp).exists():
+                shutil.copy2(upstream/cpp,native/cpp)
+                sources.append((native/cpp).relative_to(root/"src").as_posix())
+    # Older include spelling in Gob is relative to the upstream root.
+    for p in target.rglob("*.cpp"):
+        t=p.read_text();u=t.replace('"engines/gob/video.h"','"gob/video.h"')
+        if t!=u:p.write_text(u)
 # Pin plugin registration in the linker so dead stripping cannot make a
 # false-positive compile/link result. No callable UI entry or new game saves.
 symbol="g_"+engine.upper()+"_getObject"
