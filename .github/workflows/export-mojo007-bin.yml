@@ -1,0 +1,38 @@
+name: Export verified MOJO007 app BIN
+on:
+  push:
+    branches: [prisma-retro-clean]
+    paths: ['.github/workflows/export-mojo007-bin.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Recover existing successful build without recompiling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/15447856076/zip > mojo.zip
+          python - <<'PY'
+          from zipfile import ZipFile
+          from pathlib import Path
+          import hashlib
+          with ZipFile("mojo.zip") as z:
+              files=z.namelist()
+              name=next(n for n in files if n.endswith("-app.bin"))
+              data=z.read(name)
+              checks=z.read(next(n for n in files if n.endswith("SHA256SUMS.txt"))).decode()
+              expected=next(line.split()[0] for line in checks.splitlines() if line.split()[-1].lstrip("*").endswith(Path(name).name))
+              assert hashlib.sha256(data).hexdigest()==expected
+              assert data[0]==0xe9 and len(data)<0x600000
+              Path("PRISMA-MOJO007-app.bin").write_bytes(data)
+              print("Verified existing app",len(data),expected)
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          path: PRISMA-MOJO007-app.bin
+          archive: false
+          if-no-files-found: error
