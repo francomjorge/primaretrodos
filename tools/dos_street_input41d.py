@@ -19,7 +19,7 @@ rep('static const OverlayKey carmenMenu[3]={{"TEXTO",250},{"VOLVER",243},{"SALIR
     'static const OverlayKey carmenMenu[4]={{"TEXTO",250},{"PAD",244},{"VOLVER",243},{"SALIR",252}};')
 rep(' if(activeGame==0&&mode==2)mode=4;','')
 rep('for(int c=0;c<3;c++)cell(carmenMenu[c],c*160,top,160,48);','for(int c=0;c<4;c++)cell(carmenMenu[c],c*120,top,120,48);')
-rep('activeGame==0?carmenMenu[x/160]:gameMenu[x/120]','activeGame==0?carmenMenu[x/120]:gameMenu[x/120]')
+rep('activeGame==0?carmenMenu[x/160].scan:gameMenu[x/120].scan','activeGame==0?carmenMenu[x/120].scan:gameMenu[x/120].scan')
 # The original absolute adapter uses the current viewport and INT33 ranges.
 # Street Rod previously followed the relative mouse branch for every gesture.
 rep('const bool absolute=activeGame>=0&&activeGame<2;',
