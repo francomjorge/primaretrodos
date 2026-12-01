@@ -112,8 +112,9 @@ s=rep(s,' int err=nesMode?nes_core_start(rom,bytes,nullptr):core_start(rom,bytes
 # mountLibrarySD and the original LCD/touch declarations already precede loop.
 s=rep(s,'void loop(){',r'''
 #ifdef PRISMA_COMBINED
+extern "C" bool prisma_nes_mount_sd();
 static bool nesSaveDir(){
- if(!mountLibrarySD())return false;
+ if(!prisma_nes_mount_sd())return false;
  mkdir("/sd/PRISMA",0775);mkdir("/sd/PRISMA/saves",0775);mkdir("/sd/PRISMA/saves/nes",0775);
  struct stat st;
  return stat("/sd/PRISMA/saves/nes",&st)==0&&S_ISDIR(st.st_mode);
@@ -222,4 +223,12 @@ s=rep(s,'    if(nesMode){restartToNes();return;}',r'''    if(nesMode){
     }''')
 p.write_text(s)
 for n,d in before.items():assert hashlib.sha256((src/n).read_bytes()).hexdigest()==d,n
+# Export only a mount bridge from the existing SD owner translation unit.
+# No existing SCUMM function or rendering logic is modified.
+p=src/"scumm_clean.cpp";original=p.read_text()
+assert original.count("static bool mountLibrarySD(){")==1
+bridge='\nextern "C" bool prisma_nes_mount_sd(){return mountLibrarySD();}\n'
+p.write_text(original+bridge)
+assert hashlib.sha256(p.read_bytes()[:-len(bridge.encode())]).hexdigest()==before["scumm_clean.cpp"]
+
 print("PRISMA015: swapped labels only; paused NES menu, confirmation, four SD slots; SCUMM/DOS/worker intact")
