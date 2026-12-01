@@ -1,0 +1,41 @@
+name: Publish verified PRISMA 6.0 app BIN
+on:
+  push:
+    branches: [prisma-retro-catalog]
+    paths: ['.github/workflows/publish60.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Extract exact successful 5.0B app
+        run: |
+          set -euo pipefail
+          gh api repos/"$GH_REPO"/actions/artifacts/15527815016/zip > bundle.zip
+          python - <<'PY'
+          import zipfile,hashlib
+          from pathlib import Path
+          with zipfile.ZipFile("bundle.zip") as z:
+              names=[n for n in z.namelist() if n.rsplit("/",1)[-1]=="PRISMA50B-CATALOG-app.bin"]
+              assert len(names)==1,names
+              data=z.read(names[0])
+          assert len(data)==3746832,len(data)
+          assert data[0]==0xe9
+          assert hashlib.sha256(data).hexdigest()=="62ec6d17625643f2403296ac45630617daef56f5fc02d301b526c293ad6bf734"
+          Path("PRISMA-6.0-app.bin").write_bytes(data)
+          PY
+      - name: Publish only the app, not private games or full flash
+        run: |
+          set -euo pipefail
+          if gh release view PRISMA-6.0 >/dev/null 2>&1; then
+            gh release upload PRISMA-6.0 PRISMA-6.0-app.bin --clobber
+          else
+            gh release create PRISMA-6.0 PRISMA-6.0-app.bin --target ad1ff1d3c27214e1b6f07ab6c1b7c5f9a03f56dc --title "PRISMA Retro 6.0" --notes "Exact 5.0B app. Flash at 0x10000, no erase. SHA256 62ec6d17625643f2403296ac45630617daef56f5fc02d301b526c293ad6bf734. No private game data." --latest=false
+          fi
+          gh release view PRISMA-6.0 --json assets,url
