@@ -1,0 +1,41 @@
+name: Publish verified PRISMA 5.1A Prince Delta app BIN
+on:
+  push:
+    branches: [prisma-retro-perf]
+    paths: ['.github/workflows/publish51a.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Extract exact successful 5.0B app
+        run: |
+          set -euo pipefail
+          gh api repos/"$GH_REPO"/actions/artifacts/15525109980/zip > bundle.zip
+          python - <<'PY'
+          import zipfile,hashlib
+          from pathlib import Path
+          with zipfile.ZipFile("bundle.zip") as z:
+              names=[n for n in z.namelist() if n.rsplit("/",1)[-1]=="PRISMA51A-PRINCE-DELTA-app.bin"]
+              assert len(names)==1,names
+              data=z.read(names[0])
+          assert len(data)==3747456,len(data)
+          assert data[0]==0xe9
+          assert hashlib.sha256(data).hexdigest()=="d1b35ee51012e7ec93e775416dd0b78b118bbd919f8c3a631e680f6ff31b9a96"
+          Path("PRISMA-5.1A-PRINCE-DELTA-app.bin").write_bytes(data)
+          PY
+      - name: Publish only the app, not private games or full flash
+        run: |
+          set -euo pipefail
+          if gh release view PRISMA-5.1A-PRINCE-DELTA >/dev/null 2>&1; then
+            gh release upload PRISMA-5.1A-PRINCE-DELTA PRISMA-5.1A-PRINCE-DELTA-app.bin --clobber
+          else
+            gh release create PRISMA-5.1A-PRINCE-DELTA PRISMA-5.1A-PRINCE-DELTA-app.bin --target 403cb17c232625df72f21c53a12eeae164205c55 --title "PRISMA 5.1A Prince Delta" --notes "Experimental Prince-only dirty VRAM block pruning. Stable 6.0 unchanged. Flash at 0x10000, no erase. SHA256 d1b35ee51012e7ec93e775416dd0b78b118bbd919f8c3a631e680f6ff31b9a96. No private game data." --prerelease --latest=false
+          fi
+          gh release view PRISMA-5.1A-PRINCE-DELTA --json assets,url
